@@ -436,7 +436,7 @@ merqfin-ops-server/
 │   │   ├── database/
 │   │   │   ├── session.py           # async engine / session
 │   │   │   ├── base.py              # DeclarativeBase
-│   │   │   ├── models.py            # SQLAlchemy ORM（10 张表）
+│   │   │   ├── models.py            # SQLAlchemy ORM（12 张表，含 instance_tokens / request_nonces）
 │   │   │   └── migrations/          # Alembic
 │   │   └── repositories/
 │   │       ├── customer_repository.py
@@ -446,6 +446,8 @@ merqfin-ops-server/
 │   │       ├── version_repository.py
 │   │       ├── activation_code_repository.py
 │   │       ├── download_token_repository.py
+│   │       ├── instance_token_repository.py  # instance_token 哈希存取、轮换/吊销（契约 §2.4）
+│   │       ├── request_nonce_repository.py   # (instance_id,nonce) 防重放去重（契约 §2.5）
 │   │       ├── audit_repository.py   # 仅 append，无 update/delete
 │   │       └── admin_repository.py
 │   ├── tasks/
@@ -561,6 +563,7 @@ graph LR
 4. **对客服务（Lease/Update/Download）不得返回契约未登记字段**；管理面服务可返回运营字段。
 5. **AuditService 只 append**：无 update/delete 方法，从接口层面杜绝篡改。
 6. **停用护栏集中在 InstanceService.assert_active**，被激活、续租统一调用，避免每处各判一次。
+7. **对客凭据与防重放收敛在 ApiAuthService**：`instance_token` 签发/校验/轮换/吊销/重置（写 `instance_tokens`，只存哈希）与 `(instance_id, nonce)` 防重放记忆（写 `request_nonces`）统一由 ApiAuthService 管，Lease/Update/Download 服务进入时身份与新鲜度已确认（契约 §2.4 / §2.5）。
 
 
 ### 5.3 LicenseService（核心）
@@ -578,12 +581,12 @@ graph LR
 
 **核心职责**：
 
-1. **组装 License 对象**：按契约 §3 字段拼装，写入 `degradation_policy`（契约 §3.4）。
+1. **组装 License 对象**：按契约 §3 字段拼装，写入 `degradation_policy`（契约 §3.4），以及 `fingerprint_schema_version` 与 `factor_hashes`（契约 §2.6，离线签发时原样签入）。
 2. **编排签名**：调用 `SigningService.sign_license`，业务层不碰私钥。
 3. **状态机计算**：`compute_state(license, now)` 服务端权威计算，对客与管理面复用。
-4. **在线激活**：校验通过后签发 + 创建首个 lease。
+4. **在线激活**：校验通过后**原子 CAS 消费激活码**（契约 §2.5.2）+ 签发 + 创建首个 lease + **生成 `instance_token`（CSPRNG，只存哈希，明文随响应一次性下发，契约 §2.4）**。
 5. **离线签发**：基于机器码解析结果签发 `mode=offline` License。
-6. **吊销**：置 `state=revoked`，使下次续租感知。
+6. **吊销**：置 `state=revoked`，使下次续租感知，并**吊销该实例所有 `instance_token`**（契约 §2.4.3）。
 
 **非职责**：
 
@@ -604,7 +607,11 @@ class LicenseService:
 
     async def activate(self, cmd: "ActivateCommand") -> "ActivationResult":
         """对客在线激活（被 contract API 调用）。前置 ApiAuthService 已校验授权码。
-        流程：组装 License → 签名 → 落库 license + LeaseService.open_first_lease → 审计。"""
+        流程：nonce/request_time 新鲜度校验（契约 §2.5.1）→ 激活码原子 CAS 消费（契约 §2.5.2）
+        → 组装 License（含 fingerprint_schema_version/factor_hashes，契约 §2.6）→ 签名
+        → 落库 license + LeaseService.open_first_lease
+        → 生成 instance_token（CSPRNG，只存哈希，明文随响应一次性下发，契约 §2.4）→ 审计。
+        返回结构含 `instance_token`（契约 §5.3）。"""
 
     async def offline_issue(self, cmd: "OfflineIssueCommand", actor: "Admin") -> "LicenseRecord":
         """离线签发。machine-code 已由 MachineCodeService 解析。
@@ -686,18 +693,21 @@ sequenceDiagram
     participant Lease as LeaseService
     participant DB as PostgreSQL
 
-    API->>Auth: 校验授权码哈希
+    API->>Auth: 校验授权码哈希 + nonce/request_time 新鲜度(§2.5)
     Auth->>Inst: assert_active(instance)
-    Inst-->>Auth: ok / LIC-1003
+    Inst-->>Auth: ok / LIC-1003 / SVC-3003·3004
     Auth-->>API: 授权码权益
     API->>Svc: activate(cmd)
-    Svc->>Svc: build_license_object (契约§3)
+    Svc->>Auth: CAS 消费激活码(0 行→LIC-1001)
+    Svc->>Svc: build_license_object (契约§3, 含指纹算法版本/factor_hashes)
     Svc->>Sign: sign_license(dict)
     Sign->>Sign: canonicalize → Ed25519 → Base64URL
     Sign-->>Svc: 带 signature 的 License
     Svc->>Lease: open_first_lease(version=1, server_time=now)
-    Svc->>DB: insert license + lease + 审计(license.activate)
-    Svc-->>API: { status:"activated", license, lease }
+    Svc->>Auth: issue_instance_token(CSPRNG, 只存哈希)
+    Auth-->>Svc: instance_token 明文(仅此一次)
+    Svc->>DB: insert license + lease + instance_token 哈希 + 审计(license.activate)
+    Svc-->>API: { status:"activated", license, instance_token, lease }
 ```
 
 #### 5.3.6 激活伪代码
@@ -707,6 +717,10 @@ async def activate(self, cmd: ActivateCommand) -> ActivationResult:
     # 中文注释：授权码已由 ApiAuthService 校验通过，这里拿到的是已解析的权益
     async with self.audit.audited("license.activate", ctx=cmd.ctx,
                                   instance_id=cmd.instance_id) as rec:
+        # 中文注释：防重放新鲜度校验（契约 §2.5.1）——request_time 偏差 >±300s 抛 SVC-3003；
+        #          (instance_id, nonce) 在新鲜度窗口内重复抛 SVC-3004
+        await self.api_auth.assert_fresh(cmd.instance_id, cmd.nonce, cmd.request_time)
+
         # 中文注释：停用护栏 —— 客户或实例停用则拒绝（REQ-01 验收项）
         await self.instances.assert_active(cmd.instance_id)  # 失败抛 LIC-1003
 
@@ -714,7 +728,13 @@ async def activate(self, cmd: ActivateCommand) -> ActivationResult:
         await self.instances.assert_fingerprint(cmd.instance_id,
                                                 cmd.machine_fingerprint_hash)  # LIC-1002
 
-        # 中文注释：按契约 §3 组装 License dict，写入降级策略（在线 mode=online）
+        # 中文注释：激活码原子 CAS 消费（契约 §2.5.2）——
+        #          UPDATE activation_codes SET status='used' WHERE code_hash=? AND status='unused'
+        #          受影响 0 行视为已用 → LIC-1001；杜绝并发激活同一码
+        await self.api_auth.consume_activation_code(cmd.code_hash)  # 0 行抛 LIC-1001
+
+        # 中文注释：按契约 §3 组装 License dict，写入降级策略（在线 mode=online）、
+        #          指纹算法版本与分因子摘要（契约 §2.6）
         license_obj = self.build_license_object(cmd, mode="online")
 
         # 中文注释：私钥单一出口 —— 业务层只传 dict，拿回带 signature 的成品
@@ -725,8 +745,13 @@ async def activate(self, cmd: ActivateCommand) -> ActivationResult:
         lease = await self.leases.open_first_lease(
             license_id=license_id, instance_id=cmd.instance_id, server_time=utcnow())
 
+        # 中文注释：生成 instance_token（CSPRNG，≥32B Base64URL），只存哈希，明文随响应一次性下发（契约 §2.4）
+        instance_token = await self.api_auth.issue_instance_token(
+            instance_id=cmd.instance_id, license_id=license_id)
+
         rec.license_id = license_id
-        return ActivationResult(status="activated", license=signed, lease=lease)
+        return ActivationResult(status="activated", license=signed,
+                                instance_token=instance_token, lease=lease)
 ```
 
 #### 5.3.7 状态机（服务端权威）
@@ -758,11 +783,13 @@ stateDiagram-v2
 1. **创建首个租约**：激活时由 LicenseService 调用，`lease_version=1`。
 2. **周期续租**：`lease_version+1`、刷新 `lease_expires_at` 与 `server_time`、感知吊销。
 3. **吊销/过期感知**：续租时若 license 已吊销返回 `revoked`，已过 `expires_at` 返回 `expired`。
-4. **下发可信服务器时间**：`server_time` 供 LCS 防时间篡改（契约 §3.4.4）。
+4. **下发可信服务器时间**：`server_time` 供 LCS 防时间篡改（契约 §3.4.4），且必须**单调不回退**——同一实例后发续租响应的 `server_time` ≥ 前一次（契约 §2.5.2）。
+5. **token 轮换（可选）**：续租响应可选下发 `next_instance_token`（调 `ApiAuthService.rotate_instance_token`），旧 token 转 `grace` 态，一个续租周期宽限后失效，写审计 `license.token_rotate`（契约 §2.4.3）。
 
 **绝对非职责**：
 
 - ❌ **绝不修改 `licenses.expires_at`**。续租只动 `leases` 表。这是代码评审红线。
+- ❌ Bearer `instance_token` 的**校验**由前置 `ApiAuthService.verify_instance_token` 完成（失败抛 `LIC-1008`），续租进入本服务时身份已确认。
 
 #### 5.4.2 关键接口
 
@@ -775,8 +802,10 @@ class LeaseService:
         """激活时创建首个租约 lease_version=1。"""
 
     async def renew(self, cmd: "RenewCommand") -> "LeaseResult":
-        """周期续租。返回 status ∈ {active, revoked, expired}。
-        ★实现层面物理隔离：本方法不接收也不持有 expires_at 的写能力。"""
+        """周期续租。前置 ApiAuthService.verify_instance_token(Bearer) 校验身份。
+        返回 status ∈ {active, revoked, expired}，可选 next_instance_token（轮换，契约 §2.4.3）。
+        ★实现层面物理隔离：本方法不接收也不持有 expires_at 的写能力。
+        ★server_time 单调不回退（契约 §2.5.2）；(license_id, lease_version) 唯一约束保证递增唯一。"""
 
     async def get_current(self, license_id: str) -> "Lease | None":
         """取当前租约（最大 lease_version）。"""
@@ -789,6 +818,10 @@ async def renew(self, cmd: RenewCommand) -> LeaseResult:
     async with self.audit.audited("license.lease", ctx=cmd.ctx,
                                   instance_id=cmd.instance_id,
                                   license_id=cmd.license_id) as rec:
+        # 中文注释：前置已由 ApiAuthService.verify_instance_token(Bearer) 校验身份（失败 LIC-1008）
+        # 中文注释：防重放新鲜度校验（契约 §2.5.1）——SVC-3003 时间偏移 / SVC-3004 nonce 重放
+        await self.api_auth.assert_fresh(cmd.instance_id, cmd.nonce, cmd.request_time)
+
         lic = await self.license_repo.get(cmd.license_id)  # 只读 license
 
         # 中文注释：吊销优先级最高 —— LCS 据此进入受限模式（契约 §5.4）
@@ -806,21 +839,30 @@ async def renew(self, cmd: RenewCommand) -> LeaseResult:
 
         # 中文注释：正常续租 —— 只动 leases 表，刷新心跳与可信时间
         #          注意：这里没有、也不可能修改 lic.expires_at（本服务无该写能力）
+        #          server_time 单调不回退：取 max(now, 上一次 server_time)（契约 §2.5.2）
         current = await self.lease_repo.get_current(cmd.license_id)
+        server_time = max(utcnow(), current.server_time)
         new_lease = await self.lease_repo.insert(Lease(
             license_id=cmd.license_id,
             instance_id=cmd.instance_id,
-            lease_version=current.lease_version + 1,
-            lease_expires_at=utcnow() + timedelta(hours=lic.lease_interval_hours),
-            server_time=utcnow(),
+            lease_version=current.lease_version + 1,  # (license_id, lease_version) 唯一约束保证递增唯一（契约 §2.5.2）
+            lease_expires_at=server_time + timedelta(hours=lic.lease_interval_hours),
+            server_time=server_time,
             status="active",
         ))
 
         # 中文注释：顺带回写实例心跳与上报版本（不属于租约本身）
         await self.instances.touch_heartbeat(cmd.instance_id, cmd.app_version)
 
+        # 中文注释：可选 token 轮换（契约 §2.4.3）——下发 next_instance_token，
+        #          旧 token 转 grace 态（宽限后失效），写审计 license.token_rotate
+        next_token = await self.api_auth.maybe_rotate_instance_token(
+            instance_id=cmd.instance_id, license_id=cmd.license_id,
+            current_token_hash=cmd.token_hash)  # 不轮换时返回 None
+
         rec.lease_version = new_lease.lease_version
-        return LeaseResult(status="active", lease=new_lease, server_time=utcnow())
+        return LeaseResult(status="active", lease=new_lease,
+                           server_time=server_time, next_instance_token=next_token)
 ```
 
 #### 5.4.4 续租 vs 续期对照（设计意图固化）
@@ -871,6 +913,8 @@ sequenceDiagram
 2. **升级包接入**：接收上传、流式落盘本地文件系统。
 3. **后台计算**：异步算 SHA-256 + 组装 manifest（契约 §7）+ 签名，回写 state。
 4. **发布/下架**：published 进入对客检查更新结果；archived 退出。
+5. **分配 release_sequence**：发布时为每个版本分配**全局单调递增**的发布序号（契约 §7.2），写入 manifest，供 LCS 防降级/防旧包重放（契约 §7.3、§5.5）；`rollback_allowed`（默认 `false`）按是否回滚包写入 manifest。
+6. **迁移脚本随包交付**：升级包内固定置 `migrations/` 目录承载本次 DB 迁移脚本（按 schema 版本前缀命名、覆盖 `from_schema`→`to_schema` 区间，`reversible=true` 时配套 `*.down`），该目录**整体纳入 `checksum_sha256` 计算范围**，脚本与包体一同被签名保护（契约 §7.2.1）。OPS 只负责打包与完整性保护，不负责脚本内容（脚本逻辑属 LCS 仓执行侧）。
 
 **非职责**：
 
@@ -890,17 +934,20 @@ class VersionService:
         """接收升级包：流式落盘 storage/packages/ → 触发后台 checksum+签名 → state=processing。"""
 
     async def _finalize_package(self, version_id: str) -> None:
-        """后台任务：计算 SHA-256 → build_manifest(契约§7) → sign_manifest → 回写
-        checksum/signed_manifest/state=ready。失败置 state=draft + 审计 failure。"""
+        """后台任务：计算 SHA-256（含包内 migrations/ 目录，契约 §7.2.1）→ build_manifest(契约§7)
+        → sign_manifest → 回写 checksum/signed_manifest/state=ready。失败置 state=draft + 审计 failure。"""
 
     async def publish(self, version_id: str, actor) -> "Version":
-        """发布：要求 state=ready（必须已签名）→ state=published + 审计(version.publish)。"""
+        """发布：要求 state=ready（必须已签名）→ 分配全局单调递增 release_sequence（契约 §7.2）
+        → state=published + 审计(version.publish)。release_sequence 一旦分配不再变更。"""
 
     async def unpublish(self, version_id: str, actor) -> "Version":
-        """下架(危险操作，二次确认)：state=archived + 审计(version.unpublish)。"""
+        """下架(危险操作，二次确认)：state=archived + 审计(version.unpublish)。
+        ★不下调任何已分配的 release_sequence（防降级水位只升不降，契约 §7.3）。"""
 
     def build_manifest(self, version: "Version") -> dict:
-        """组装契约 §7 manifest dict（未签名），集中保证字段与契约一致。"""
+        """组装契约 §7 manifest dict（未签名），集中保证字段与契约一致。
+        含 release_sequence（单调发布序号）与 rollback_allowed（默认 false，契约 §7.2）。"""
 ```
 
 #### 5.5.3 数据内容
@@ -908,6 +955,7 @@ class VersionService:
 | 数据 | 存储 | 说明 |
 |---|---|---|
 | 版本记录 | `versions` | 版本号/通道/兼容范围/state |
+| 发布序号 | `versions.release_sequence` | 全局单调递增，发布时分配，防降级水位（契约 §7.2） |
 | 包元数据 | `versions.file_path/size/checksum_sha256` | 包体在 FS，库只存路径+摘要 |
 | 迁移信息 | `versions.db_migration` (JSONB) | 契约 §7 db_migration（reversible 等） |
 | 签名 manifest | `versions.signed_manifest` (JSONB) | 含 signature 成品 |
@@ -985,9 +1033,10 @@ stateDiagram-v2
 
 **UpdateService 职责**：
 
-1. 接收当前版本/实例/license 状态摘要/平台。
+1. 接收当前版本/实例/license 状态摘要/平台（前置 `ApiAuthService.verify_instance_token` 已校验 Bearer 身份）。
 2. 过滤 `published` + 兼容（min/max）+ 授权满足（requires_feature）。
-3. 返回最新可升级版本 + checksum + manifest_url；无权限带 reason。
+3. 返回最新可升级版本 + checksum + manifest_url + `release_sequence`；无权限带 reason。
+4. **防降级序号下发**：响应携带候选版本的 `release_sequence`（契约 §5.5），供 LCS 拒绝序号 ≤ 当前已安装序号的旧包（防降级判定以 `release_sequence` 为准，落地在 LCS 侧 §7.3；OPS 只如实下发序号，不做客户侧水位裁决）。
 
 **DownloadService 职责**：
 
@@ -1031,8 +1080,10 @@ async def check(self, cmd: CheckUpdateCommand) -> UpdateCheckResult:
             return UpdateCheckResult(update_available=False,
                                      reason="UPG-2003")  # 未授权
         # 中文注释：命中最新可升级版本，返回包元数据（不含下载令牌，那是 grant 的事）
+        #          release_sequence 随响应下发（契约 §5.5），LCS 据此防降级/防旧包重放
         return UpdateCheckResult(
             update_available=True, latest_version=ver.version,
+            release_sequence=ver.release_sequence,
             force=ver.force, release_notes=ver.release_notes,
             package=ver.public_package_meta())  # size/checksum/manifest_url/min/max
     # 中文注释：没有兼容的更高版本 → 已是最新
@@ -1119,12 +1170,17 @@ class MachineCodeService:
     def parse(self, raw: bytes) -> "MachineCode":
         """解析契约 §4 机器码：
         1. JSON 解析 + contract_version 校验 → 失败 LIC-1007
-        2. 必填字段(instance_id/machine_fingerprint_hash/fingerprint_factors/platform)校验
-        3. 隐私校验：确认无原始硬件明文(只接受摘要+因子类型名)
-        返回结构化 MachineCode，交 LicenseService.offline_issue 比对所选实例。"""
+        2. 必填字段(instance_id/machine_fingerprint_hash/fingerprint_factors/
+           factor_hashes/fingerprint_schema_version/platform)校验
+        3. machine_fingerprint_hash 须为 SHA-256 完整 64 位十六进制小写（契约 §2.6.1）
+        4. 隐私校验：确认无原始硬件明文——factor_hashes 各值须为定长摘要；
+           若出现完整 MAC/序列号样式（疑似明文）→ 拒绝并告警（契约 §4.3）
+        5. fingerprint_schema_version 原样透传，离线签发时由 OPS 签入 License（契约 §2.6.1）
+        返回结构化 MachineCode（含 factor_hashes/fingerprint_schema_version），
+        交 LicenseService.offline_issue 比对所选实例并原样签入。"""
 ```
 
-**数据**：无独立表（机器码是一次性输入，解析结果用于签发，不单独持久化；签发结果落 `licenses`）。
+**数据**：无独立表（机器码是一次性输入，解析结果用于签发，不单独持久化；签发结果落 `licenses`）。`factor_hashes` 与 `fingerprint_schema_version` 解析后随离线签发原样写入 `licenses`（§6.3.3）。
 
 #### 5.7.4 AuditService（REQ-MC-OPS-03）
 
@@ -1152,23 +1208,57 @@ class HealthService:
 
 **数据**：实时探测，无持久化（失败数从 `audit_logs` 聚合）。
 
-#### 5.7.6 ApiAuthService（REQ-MC-OPS-02，对客面鉴权）
+#### 5.7.6 ApiAuthService（REQ-MC-OPS-02，对客面鉴权 + 防重放）
 
-**职责**：对客凭据校验。所有凭据**只存哈希、日志脱敏**，失败一律写 `api.auth_failed` 审计。
+**职责**：对客凭据校验、`instance_token` 生命周期管理、防重放新鲜度校验。所有凭据（`activation_code`/`instance_token`/`download_token`）**只存 SHA-256 哈希、日志脱敏**，失败一律写 `api.auth_failed` 审计。
 
-| 操作 | 凭据 | 校验 |
-|---|---|---|
-| 激活 | 授权码 + 实例标识 | code_hash 比对 + 实例 active + 客户 active |
-| 续租 | 实例标识 + license_id + 当前 lease | 实例 active + license 未吊销 |
-| 检查更新 | Bearer / 实例标识 | 实例 active |
-| 下载 | download_token | 未过期未使用 |
+**鉴权矩阵（对齐契约 §2.4.2）**：
+
+| 操作 | 凭据 | 校验 | 失败错误码 |
+|---|---|---|---|
+| 激活 | `activation_code`（请求体）+ HTTPS | code_hash 命中且 `unused`（CAS 消费）+ 实例/客户 active + 指纹匹配 | LIC-1001 / LIC-1002 / LIC-1003 |
+| 续租 | `Authorization: Bearer <instance_token>` | token 哈希命中且 `active`/`grace` + 绑定 instance_id/license_id 一致 + 实例 active | LIC-1008（凭据无效）/ LIC-1003（吊销） |
+| 检查更新 | `Authorization: Bearer <instance_token>` | 同上 | LIC-1008 / LIC-1003 |
+| 下载授权 | `Authorization: Bearer <instance_token>` | 同上 + 升级授权校验 | LIC-1008 / UPG-2003 |
+| 包下载端点 | `download_token`（query） | 一次性哈希命中、未过期、未使用、instance_id 绑定一致 | UPG-2003 |
+
+> Bearer `instance_token` 是续租/检查更新/下载授权的**统一身份基准**——校验它等价于"这台已激活实例本人在调用"。token 校验失败统一返回 `LIC-1008`（不区分过期/吊销/不存在以免泄露状态）；唯吊销场景在续租路径仍返回 `LIC-1003` 让 LCS 进受限。
+
+**防重放新鲜度（契约 §2.5）**：激活/续租/下载授权请求体携带 `nonce`（≥16B Base64URL）+ `request_time`（RFC3339 UTC）。`assert_fresh` 校验 `request_time` 偏差 ±300s（超出 `SVC-3003`），并在新鲜度窗口内记忆 `(instance_id, nonce)`（重复 `SVC-3004`，落 `request_nonces` 表）。
 
 ```python
 class ApiAuthService:
+    # —— 凭据校验 ——
     async def verify_activation(self, code, instance_id, fingerprint) -> "AuthContext":
         """校验授权码哈希 + 实例/客户状态 + 指纹。失败抛 LIC-1001/1002/1003。"""
-    async def verify_lease(self, instance_id, license_id, lease_id) -> "AuthContext": ...
+    async def consume_activation_code(self, code_hash) -> "ActivationCode":
+        """原子 CAS 消费授权码（契约 §2.5.2）：
+        UPDATE activation_codes SET status='used' WHERE code_hash=? AND status='unused'。
+        受影响 0 行视为已用 → 抛 LIC-1001，杜绝并发激活同一码。"""
+    async def verify_instance_token(self, bearer: str, instance_id=None,
+                                    license_id=None) -> "AuthContext":
+        """校验 Bearer instance_token（续租/检查更新/下载授权前置）：
+        token_hash 命中且 status ∈ {active, grace} + 绑定 instance_id/license_id 一致 + 实例 active。
+        失败统一抛 LIC-1008（不区分过期/吊销/不存在）。"""
     async def verify_download_token(self, token) -> "AuthContext": ...
+
+    # —— instance_token 生命周期（契约 §2.4.3）——
+    async def issue_instance_token(self, instance_id, license_id) -> str:
+        """激活时生成 instance_token（CSPRNG，≥32B Base64URL）：明文返回（随响应一次性下发），
+        只存 SHA-256 哈希入 instance_tokens(status=active)。"""
+    async def rotate_instance_token(self, old_token_hash, instance_id, license_id) -> str:
+        """续租可选轮换：签发新 token（rotated_from=旧哈希），旧行转 grace + expires_at=now+宽限，
+        写审计 license.token_rotate。返回新明文 token 供 next_instance_token 下发。"""
+    async def revoke_instance_tokens(self, instance_id) -> None:
+        """吊销实例/License 时调用：该实例所有 instance_token 立即置 revoked。"""
+    async def reset_activation_quota(self, instance_id, actor) -> None:
+        """丢失/重置（管理面操作）：授权码用尽时重置实例激活配额，写审计 license.token_reset。
+        LCS 随后凭 activation_code 重新激活换取新 token。"""
+
+    # —— 防重放（契约 §2.5）——
+    async def assert_fresh(self, instance_id, nonce, request_time) -> None:
+        """新鲜度校验：|request_time - now| > 300s 抛 SVC-3003；
+        (instance_id, nonce) 命中 request_nonces 抛 SVC-3004，否则记忆该 nonce。"""
 ```
 
 #### 5.7.7 AdminAuthService（REQ-MC-OPS-02，管理面鉴权）
@@ -1215,6 +1305,9 @@ erDiagram
     licenses ||--o{ leases : renews
     versions ||--o{ download_tokens : grants
     instances ||--o{ download_tokens : for
+    instances ||--o{ instance_tokens : authenticates
+    licenses ||--o{ instance_tokens : scoped_to
+    instances ||--o{ request_nonces : dedups
 
     customers {
         varchar id PK
@@ -1271,6 +1364,20 @@ erDiagram
         varchar instance_id FK
         timestamptz expires_at
         boolean used
+    }
+    instance_tokens {
+        varchar token_hash PK
+        varchar instance_id FK
+        varchar license_id FK
+        varchar status
+        timestamptz issued_at
+        varchar rotated_from
+        timestamptz expires_at
+    }
+    request_nonces {
+        varchar instance_id FK
+        varchar nonce
+        timestamptz seen_at
     }
     audit_logs {
         varchar id PK
@@ -1344,7 +1451,9 @@ CREATE TABLE licenses (
     expires_at                TIMESTAMPTZ NOT NULL,      -- ★续期边界，续租绝不修改
     max_users                 INTEGER NOT NULL,
     features                  JSONB NOT NULL DEFAULT '[]'::jsonb,   -- string[]（契约 §3.3）
-    machine_fingerprint_hash  VARCHAR(128) NOT NULL,
+    machine_fingerprint_hash  VARCHAR(128) NOT NULL,                -- SHA-256 完整 64 位十六进制小写（契约 §2.6.1）
+    fingerprint_schema_version VARCHAR(8) NOT NULL DEFAULT '1',     -- 指纹算法版本（契约 §2.6.1），独立于 contract_version
+    factor_hashes             JSONB,                                -- {cpu/mac/board/os: SHA-256[前16位]}（契约 §2.6、§4.2），离线签发时由 OPS 原样签入
     lease_required            BOOLEAN NOT NULL DEFAULT true,        -- 在线 true / 离线 false
     lease_interval_hours      INTEGER DEFAULT 168,                  -- 续租周期（契约 §3.1）
     grace_period_hours        INTEGER DEFAULT 336,                  -- 宽限期
@@ -1367,6 +1476,7 @@ CREATE INDEX idx_licenses_expires  ON licenses(expires_at);
 - `degradation_policy` 整体存 JSONB（契约 §3.4：mode/expiring_soon_days/grace_max_concurrency/grace_daily_translation_limit/restricted_on_grace_end）。
 - `signed_payload` 是已签名的完整 License 对象，重下载直接取，不重签。
 - `state` 是服务端权威状态，落库值是签发/吊销时刻的状态；对客查询时由 `compute_state(license, now)` 实时重算（防客户端时间篡改），不依赖这个静态字段。
+- `fingerprint_schema_version`（契约 §2.6.1）与 `factor_hashes`（契约 §2.6.4，JSONB）来自机器码文件（§4），离线签发时由 OPS 原样签入 License，供 LCS 换机/容忍核验；`fingerprint_schema_version` 独立于 `contract_version` 演进，当前固定 `"1"`。
 
 #### 6.3.4 leases — 在线租约表（REQ-MC-OPS-06，契约 §3.4.4 续租≠续期 ★）
 
@@ -1426,6 +1536,8 @@ CREATE TABLE versions (
     min_upgradable_version    VARCHAR(40) NOT NULL,
     max_upgradable_version    VARCHAR(40) NOT NULL,
     requires_feature          VARCHAR(60),               -- 升级所需授权功能，可空
+    release_sequence          BIGINT NOT NULL,           -- ★全局单调递增发布序号（契约 §7.2），防降级/防旧包重放基准
+    rollback_allowed          BOOLEAN NOT NULL DEFAULT false,  -- 是否允许降级安装（契约 §7.2），默认 false
     state                     VARCHAR(20) NOT NULL DEFAULT 'draft',   -- draft/ready/published/archived
     file_name                 VARCHAR(255),
     file_path                 VARCHAR(500),              -- 本地路径，包体不入库
@@ -1441,9 +1553,12 @@ CREATE TABLE versions (
 CREATE INDEX idx_versions_state    ON versions(state);
 CREATE INDEX idx_versions_channel  ON versions(channel);
 CREATE UNIQUE INDEX uk_versions_version_platform ON versions(version, platform);
+CREATE UNIQUE INDEX uk_versions_release_sequence ON versions(release_sequence);
 ```
 
 设计说明：包体存文件系统（`file_path`），DB 只存元数据 + checksum + 签名 manifest。`state` 生命周期 `draft → ready（已算 checksum+签名）→ published → archived`。下架 `archived` 后不再出现在检查更新结果。
+- `release_sequence`（契约 §7.2）：OPS 侧每发布一个版本分配一个**全局单调递增**的发布序号，跨版本唯一（`uk_versions_release_sequence` 唯一约束保证）。它写入 manifest 随包下发，LCS 据此防降级/防旧包重放（序号 ≤ 已应用水位即拒，错误 `UPG-2007`）。分配逻辑见 §5.5。
+- `rollback_allowed`（契约 §7.2）：默认 `false`；仅当 OPS 显式签发回滚包并置 `true` 时，LCS 才允许在人工确认下降级安装。防降级判定以 `release_sequence` 为准，不靠语义版本字符串比较。
 
 #### 6.3.7 download_tokens — 下载授权令牌表（REQ-MC-OPS-09，契约 §5.6）
 
@@ -1470,7 +1585,7 @@ CREATE TABLE audit_logs (
     request_id      VARCHAR(60) NOT NULL,                -- 全链路串联
     occurred_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     operator        VARCHAR(40) NOT NULL,                -- admin / api
-    action          VARCHAR(60) NOT NULL,                -- customer.* / license.* / version.* / update.download_grant / api.auth_failed
+    action          VARCHAR(60) NOT NULL,                -- customer.* / license.* (含 license.token_rotate / license.token_reset) / version.* / update.download_grant / api.auth_failed
     customer_id     VARCHAR(40),
     instance_id     VARCHAR(40),
     license_id      VARCHAR(40),
@@ -1509,6 +1624,48 @@ CREATE TABLE admins (
 
 设计说明：单管理员（需求 §2.2，不做多角色/SSO/LDAP）。口令 argon2 哈希；连续失败累加 `failed_attempts`，超阈值置 `locked_until` 限流。
 
+#### 6.3.10 instance_tokens — 实例 Bearer 凭据表（REQ-MC-OPS-02，契约 §2.4）
+
+```sql
+CREATE TABLE instance_tokens (
+    token_hash      VARCHAR(128) PRIMARY KEY,            -- instance_token 只存 SHA-256 哈希，明文不落库
+    instance_id     VARCHAR(40) NOT NULL REFERENCES instances(id),
+    license_id      VARCHAR(40) NOT NULL REFERENCES licenses(id),
+    status          VARCHAR(20) NOT NULL DEFAULT 'active',  -- active / grace / revoked（契约 §2.4.3）
+    issued_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    rotated_from    VARCHAR(128) REFERENCES instance_tokens(token_hash),  -- 轮换来源（旧 token 哈希），首发为空
+    expires_at      TIMESTAMPTZ,                         -- 仅 grace 态有意义：旧 token 的宽限失效时刻
+    revoked_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_instance_tokens_instance ON instance_tokens(instance_id);
+CREATE INDEX idx_instance_tokens_license  ON instance_tokens(license_id);
+CREATE INDEX idx_instance_tokens_status   ON instance_tokens(status);
+```
+
+设计说明（契约 §2.4，对客鉴权闭环）：
+- `instance_token` 是激活成功时随响应**一次性明文下发**的不透明随机串（CSPRNG，≥ 32 字节 Base64URL）；OPS **只存 SHA-256 哈希**，明文不落库、不入日志、管理面只显示后 4 位掩码。它是续租/检查更新/下载授权的长期 Bearer 凭据。
+- `status`：`active`（有效）/ `grace`（轮换后旧 token 的宽限期，默认 1 个续租周期内仍可用，到 `expires_at` 失效）/ `revoked`（吊销实例/License 时立即置位，契约 §2.4.3）。
+- `rotated_from` 记录轮换链：续租可选下发 `next_instance_token`，新行 `rotated_from=旧 token_hash`，旧行转 `grace` 并设 `expires_at`。
+- token 校验失败统一返回 `LIC-1008`（不区分过期/吊销/不存在，避免泄露状态）；吊销场景在续租路径仍返回 `LIC-1003` 让 LCS 进受限。
+
+#### 6.3.11 request_nonces — 防重放记忆表（REQ-MC-OPS-02，契约 §2.5）
+
+```sql
+CREATE TABLE request_nonces (
+    instance_id     VARCHAR(40) NOT NULL,                -- 不强制外键：激活阶段实例可能尚未绑定
+    nonce           VARCHAR(64) NOT NULL,                -- 客户端生成的随机串（≥16 字节 Base64URL）
+    seen_at         TIMESTAMPTZ NOT NULL DEFAULT now(),  -- 首次见到的时间，用于新鲜度窗口过期清理
+    PRIMARY KEY (instance_id, nonce)
+);
+CREATE INDEX idx_request_nonces_seen ON request_nonces(seen_at);
+```
+
+设计说明（契约 §2.5 防重放与幂等）：
+- OPS 在新鲜度窗口内记忆 `(instance_id, nonce)`：激活/续租/下载授权请求体携带 `nonce` + `request_time`，命中已存在的 `(instance_id, nonce)` 即判定重放，返回 `SVC-3004`。
+- `request_time` 与服务器时间偏差须在 **±300 秒**（`NONCE_FRESHNESS_WINDOW_SECONDS`）内，超出返回 `SVC-3003`；窗口外的旧 nonce 由定期任务按 `seen_at` 清理（可遗忘）。
+- 实现可选用带 TTL 的存储（如 Redis `SETNX` + 过期）替代本表，语义等价；本设计默认用 PostgreSQL 表以保持单机部署简洁，主键唯一约束天然杜绝并发重复写入。
+
 ### 6.4 SQLAlchemy 2.0 ORM 映射示例
 
 以最复杂的 License 为例，展示 declarative + `Mapped` 风格（其余表同构）：
@@ -1533,7 +1690,9 @@ class License(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))     # ★续租不改
     max_users: Mapped[int] = mapped_column(Integer)
     features: Mapped[list] = mapped_column(JSONB, default=list)
-    machine_fingerprint_hash: Mapped[str] = mapped_column(String(128))
+    machine_fingerprint_hash: Mapped[str] = mapped_column(String(128))         # SHA-256 完整 64 位（契约 §2.6.1）
+    fingerprint_schema_version: Mapped[str] = mapped_column(String(8), default="1")  # 指纹算法版本（契约 §2.6.1）
+    factor_hashes: Mapped[dict | None] = mapped_column(JSONB, nullable=True)    # 各因子分摘要（契约 §2.6.4）
     lease_required: Mapped[bool] = mapped_column(Boolean, default=True)
     lease_interval_hours: Mapped[int] = mapped_column(Integer, default=168)
     grace_period_hours: Mapped[int] = mapped_column(Integer, default=336)
@@ -1551,11 +1710,13 @@ class License(Base):
 
 | 场景 | 事务边界 | 说明 |
 |---|---|---|
-| 在线激活 | 单事务：insert license + insert lease(v1) + insert audit | 三者要么全成功，签名失败则整体回滚（不留半成品 License） |
-| 在线续租 | 单事务：insert lease(v+1) + update instance 心跳 + insert audit | **不触碰 licenses 表** |
-| 离线签发 | 单事务：insert license + insert audit | 无 lease（离线 lease_required=false） |
-| 版本发布 | 上传与签名分两步：上传落盘 + insert version(draft)；BackgroundTask 算 checksum+签名后 update version(ready) | checksum/签名失败 → state=failed，不进 published |
-| 吊销 | 单事务：update license(state=revoked) + 标记关联 lease + insert audit | 下次续租感知 revoked |
+| 在线激活 | 单事务：CAS 消费 activation_code（`UPDATE ... WHERE status='unused'`，受影响 0 行→LIC-1001）+ 记 nonce + insert license + insert lease(v1) + insert instance_token(只存哈希) + insert audit | 全成功或整体回滚（不留半成品 License）；instance_token 明文只在响应内一次性返回，不落库 |
+| 在线续租 | 单事务：记 nonce + insert lease(v+1，受 `(license_id,lease_version)` 唯一约束)+ update instance 心跳 +（可选）轮换 instance_token（新行 active、旧行转 grace）+ insert audit | **不触碰 licenses 表**；`server_time` 单调不回退（契约 §2.5.2） |
+| 离线签发 | 单事务：insert license（含 `factor_hashes`/`fingerprint_schema_version`）+ insert audit | 无 lease（离线 lease_required=false） |
+| 版本发布 | 上传与签名分两步：上传落盘 + insert version(draft，分配单调递增 `release_sequence`)；BackgroundTask 算 checksum+签名后 update version(ready) | checksum/签名失败 → state=failed，不进 published |
+| 吊销 | 单事务：update license(state=revoked) + 标记关联 lease +**该实例所有 instance_token 置 revoked**+ insert audit | 下次续租感知 revoked，其余接口带旧 token 返回 LIC-1008 |
+| token 轮换/重置 | 单事务：轮换 insert 新 instance_token + 旧行转 grace + insert audit(`license.token_rotate`)；重置 insert 新行 + 旧行 revoked + insert audit(`license.token_reset`) | 契约 §2.4.3 |
+| 防重放记忆 | nonce 写入受 `(instance_id,nonce)` 主键唯一约束保护，重复写入冲突即判定 SVC-3004 | 契约 §2.5.1 |
 
 > 签名是事务内的纯计算（无 IO），失败即抛异常触发回滚，保证"无签名的 License 绝不落库、未签名 manifest 的版本绝不进 published"（呼应 §3.3 安全约束）。
 
@@ -1626,7 +1787,7 @@ class AdminSchema(BaseModel):
 
 #### 7.3.1 在线激活 `POST /api/contract/v1/licenses/activations`
 
-关联：REQ-MC-OPS-06 / 契约 §5.3。
+关联：REQ-MC-OPS-06 / 契约 §5.3。鉴权：无需 Bearer（用 `activation_code` 换取 `instance_token`）；请求体携带 `nonce` + `request_time`（契约 §2.5.1 新鲜度校验）。
 
 请求：
 ```json
@@ -1634,17 +1795,22 @@ class AdminSchema(BaseModel):
   "contract_version": "v1",
   "activation_code": "XXXX-XXXX-XXXX",
   "instance_id": "inst_abcd1234",
-  "machine_fingerprint_hash": "9f86d081884c7d65",
+  "machine_fingerprint_hash": "9f86d081884c7d6564a1c0c3f9e7b2a5d8c4f6e1b0a3978c2d5e8f1b4a7c0d3e6",
+  "fingerprint_schema_version": "1",
+  "factor_hashes": { "cpu": "...", "mac": "...", "board": "...", "os": "..." },
   "platform": "windows",
-  "app_version": "v2.0.1"
+  "app_version": "v2.0.1",
+  "nonce": "Base64URL(>=16B)",
+  "request_time": "2026-06-09T12:00:00Z"
 }
 ```
-响应 `200`：
+响应 `200`（`instance_token` 仅此一次明文下发，LCS 必须安全持久化；OPS 只存 SHA-256 哈希）：
 ```json
 {
   "contract_version": "v1",
   "status": "activated",
-  "license": { "...契约 §3 完整 License 文件，含 signature..." },
+  "license": { "...契约 §3 完整 License 文件，含 signature、fingerprint_schema_version、factor_hashes..." },
+  "instance_token": "Base64URL(>=32B)",
   "lease": {
     "lease_id": "lease_001",
     "expires_at": "2026-06-16T12:00:00Z",
@@ -1652,11 +1818,11 @@ class AdminSchema(BaseModel):
   }
 }
 ```
-错误：`LIC-1001` 授权码无效 / `LIC-1002` 指纹不匹配 / `LIC-1003` 实例停用或吊销。
+错误：`LIC-1001` 授权码无效/已用（CAS 消费，契约 §2.5.2） / `LIC-1002` 指纹不匹配 / `LIC-1003` 实例停用或吊销 / `SVC-3003` 请求时间偏移过大 / `SVC-3004` 重放。
 
 #### 7.3.2 在线续租 `POST /api/contract/v1/licenses/leases`
 
-关联：REQ-MC-OPS-06 / 契约 §5.4。**续租≠续期**：只刷租约心跳，不动 `expires_at`。
+关联：REQ-MC-OPS-06 / 契约 §5.4。**续租≠续期**：只刷租约心跳，不动 `expires_at`。鉴权：`Authorization: Bearer <instance_token>`（契约 §2.4.2，校验失败 `LIC-1008`）；请求体携带 `nonce` + `request_time`（契约 §2.5.1）。
 
 请求：
 ```json
@@ -1664,8 +1830,10 @@ class AdminSchema(BaseModel):
   "contract_version": "v1",
   "instance_id": "inst_abcd1234",
   "license_id": "lic_7f3a9c2e",
-  "machine_fingerprint_hash": "9f86d081884c7d65",
-  "lease_id": "lease_001"
+  "machine_fingerprint_hash": "9f86d081884c7d6564a1c0c3f9e7b2a5d8c4f6e1b0a3978c2d5e8f1b4a7c0d3e6",
+  "lease_id": "lease_001",
+  "nonce": "Base64URL(>=16B)",
+  "request_time": "2026-06-09T12:00:00Z"
 }
 ```
 响应 `200`：
@@ -1678,7 +1846,8 @@ class AdminSchema(BaseModel):
     "expires_at": "2026-06-23T12:00:00Z",
     "server_time": "2026-06-09T12:00:00Z",
     "lease_version": 2
-  }
+  },
+  "next_instance_token": null
 }
 ```
 `status` 取值 `active` / `revoked` / `expired`：
@@ -1686,9 +1855,11 @@ class AdminSchema(BaseModel):
 - `license.expires_at` 已过 → `expired`（不自动续期，需重新签发）；
 - 正常 → `active`，新 `lease_version+1`。
 
+`server_time` 必须**单调不回退**（契约 §2.5.2）。`next_instance_token`（可空，契约 §2.4.3 token 轮换）：非 `null` 时 LCS 必须替换持久化的 `instance_token`，旧 token 一个续租周期宽限后失效。错误：`LIC-1008` 凭据无效/失效 / `LIC-1003` 实例停用或吊销 / `LIC-1002` 指纹不匹配 / `SVC-3003` 请求时间偏移过大 / `SVC-3004` 重放。
+
 #### 7.3.3 检查更新 `POST /api/contract/v1/updates/check`
 
-关联：REQ-MC-OPS-09 / 契约 §5.5。
+关联：REQ-MC-OPS-09 / 契约 §5.5。鉴权：`Authorization: Bearer <instance_token>`（契约 §2.4.2，校验失败 `LIC-1008`）。
 
 请求：
 ```json
@@ -1707,6 +1878,7 @@ class AdminSchema(BaseModel):
   "contract_version": "v1",
   "update_available": true,
   "latest_version": "v2.1.0",
+  "release_sequence": 42,
   "force": false,
   "release_notes": "....",
   "package": {
@@ -1719,21 +1891,23 @@ class AdminSchema(BaseModel):
   }
 }
 ```
-无更新 `update_available=false`；未授权/过期 `update_available=false` + `reason`。
+无更新 `update_available=false`；未授权/过期 `update_available=false` + `reason`。`release_sequence` 是全局单调递增发布序号（契约 §5.5、§7.2），LCS 据此防降级/防旧包重放（拒绝序号 ≤ 当前已安装序号的包，对应 `UPG-2007`）。
 
 #### 7.3.4 下载授权 `POST /api/contract/v1/updates/download-grant`
 
-关联：REQ-MC-OPS-09 / 契约 §5.6。
+关联：REQ-MC-OPS-09 / 契约 §5.6。鉴权：`Authorization: Bearer <instance_token>`（契约 §2.4.2，校验失败 `LIC-1008`）；请求体携带 `nonce` + `request_time`（契约 §2.5.1）。
 
-请求携带 `instance_id`、目标 `version`、`license_status_digest`。响应：
+请求携带 `instance_id`、目标 `version`、`license_status_digest`，以及 `nonce`/`request_time`。响应（`download_token` 一次性、限时、绑定签发时的 `instance_id`，契约 §2.4.1/§2.5.2）：
 ```json
 {
   "contract_version": "v1",
   "download_url": "https://.../pkg.tar.gz?token=...",
-  "token_expires_at": "2026-06-09T13:00:00Z"
+  "download_token": "Base64URL(>=32B)",
+  "token_expires_at": "2026-06-09T13:00:00Z",
+  "one_time": true
 }
 ```
-未授权返回 `403` + `UPG-2003`。
+未授权返回 `403` + `UPG-2003`；请求时间偏移过大 `SVC-3003`；重放 `SVC-3004`。
 
 #### 7.3.5 健康检查 `GET /api/contract/v1/health`
 
@@ -1892,6 +2066,7 @@ class AdminSchema(BaseModel):
   "minUpgradableVersion": "v2.0.0",
   "maxUpgradableVersion": "v2.0.9",
   "requiresFeature": null,
+  "rollbackAllowed": false,
   "dbMigration": {
     "migrates": true,
     "fromSchema": "20260501",
@@ -1903,6 +2078,8 @@ class AdminSchema(BaseModel):
 }
 ```
 上传包后查询详情可见 `state` 流转：`draft → (上传) → processing → ready → (发布) → published`。
+
+> `releaseSequence` 不在创建请求里手填，由 VersionService 在版本创建时分配全局单调递增序号（契约 §7.2），写入 `versions.release_sequence` 并签入 manifest（对客字段 `release_sequence`）。`rollbackAllowed` 默认 `false`，仅签发回滚包时显式置 `true`（契约 §7.2，防降级例外）。
 
 #### 7.4.6 审计日志 `/admin/api/v1/audits`（REQ-03 / UC-04）
 
@@ -1968,7 +2145,24 @@ async def contract_error_handler(request, exc):
     })
 ```
 
-对客错误码严格用契约 §8（`LIC-1xxx` / `UPG-2xxx` / `SVC-3xxx`）。管理面内部错误用 `OPS-xxxx`（UI §9.6），不与对客码冲突。错误码全集见第 6.x 节异常表（与契约 §8 对齐）。
+对客错误码严格用契约 §8（`LIC-1xxx` / `UPG-2xxx` / `SVC-3xxx`）。管理面内部错误用 `OPS-xxxx`（UI §9.6），不与对客码冲突。
+
+#### 7.5.1 OPS 侧触发的对客错误码全集（与契约 §8 对齐）
+
+下表是 OPS 作为触发侧会下发的契约错误码（LCS 侧才触发的 `LIC-1004/1005/1006`、`UPG-2001/2002/2004/2005/2006/2007`、`SVC-3001` 不在 OPS 下发，仅列于契约 §8）：
+
+| 错误码 | 含义 | OPS 触发点 |
+|---|---|---|
+| `LIC-1001` | 授权码无效（不存在/已用/与实例不匹配） | 激活：`code_hash` 未命中或 CAS 消费 0 行（契约 §2.5.2） |
+| `LIC-1002` | 机器指纹不匹配 | 激活/续租：`assert_fingerprint` 失败 |
+| `LIC-1003` | 实例停用或 License 吊销 | 激活/续租：停用护栏或吊销态 |
+| `LIC-1007` | License/机器码文件格式错误 | 机器码解析：缺字段/类型错/含明文 |
+| `LIC-1008` | 实例凭据（`instance_token`）无效或已失效 | 续租/检查更新/下载授权：Bearer 校验失败（契约 §2.4） |
+| `UPG-2003` | 未授权升级/无下载授权 | 检查更新/下载授权/下载端点：requires_feature 不满足或令牌无效 |
+| `SVC-3003` | 请求时间偏移过大（超出 ±300s 新鲜度窗口） | 激活/续租/下载授权：`request_time` 偏差过大（契约 §2.5.1） |
+| `SVC-3004` | 重放请求（`nonce` 在新鲜度窗口内重复） | 激活/续租/下载授权：`(instance_id, nonce)` 命中 `request_nonces`（契约 §2.5.1） |
+
+> `UPG-2007`（旧包/降级被拒，`release_sequence` 低于水位）由 LCS 在 §7.3 校验顺序中触发，OPS 不直接下发，但 OPS 必须在 manifest 与检查更新响应中如实下发 `release_sequence` 供 LCS 判定（契约 §7.2）。
 
 
 ---
@@ -2073,6 +2267,17 @@ class ApiAuthService:
             raise OpsError("LIC-1001", "授权码与实例不匹配", http_status=400)
         return rec
 
+    async def verify_instance_token(self, bearer: str) -> InstanceToken:
+        # 中文注释：Bearer instance_token 校验（契约 §2.4）。续租/检查更新/下载授权统一入口。
+        #          只比哈希；命中且 status∈{active,grace}（grace 须未过 expires_at）才放行。
+        #          失败统一 LIC-1008，不区分过期/吊销/不存在，避免泄露状态。
+        rec = await self._repo.get_instance_token_by_hash(sha256_hex(bearer))
+        if rec is None or rec.status == "revoked":
+            raise OpsError("LIC-1008", "实例凭据无效或已失效", http_status=401)
+        if rec.status == "grace" and rec.expires_at < utcnow():
+            raise OpsError("LIC-1008", "实例凭据无效或已失效", http_status=401)
+        return rec
+
     async def verify_download_token(self, token: str) -> DownloadToken:
         rec = await self._repo.get_token_by_hash(sha256_hex(token))
         if rec is None or rec.used or rec.expires_at < utcnow():
@@ -2115,8 +2320,10 @@ sequenceDiagram
 @dataclass
 class MachineCode:
     instance_id: str
-    machine_fingerprint_hash: str
+    fingerprint_schema_version: str      # 指纹算法版本，当前 "1"（契约 §2.6.1），透传签入 License
+    machine_fingerprint_hash: str        # SHA-256 完整 64 位十六进制小写（契约 §2.6.1）
     fingerprint_factors: list[str]
+    factor_hashes: dict[str, str]        # {cpu/mac/board/os: SHA-256[前16位]}（契约 §4.2），透传签入 License
     platform: str           # windows / linux
     generated_at: datetime
     app_version: str | None
@@ -2124,14 +2331,17 @@ class MachineCode:
 class MachineCodeParser:
     def parse(self, raw: dict | bytes) -> MachineCode:
         """校验契约 §4 结构；缺字段/类型错/platform 非法 → LIC-1007。
-        隐私校验：fingerprint_factors 只允许因子类型名，
-        若出现疑似原始硬件明文（长 MAC/序列号样式）→ 拒绝并告警。"""
+        必填含 fingerprint_schema_version / machine_fingerprint_hash(64位) / factor_hashes。
+        隐私校验：fingerprint_factors 只允许因子类型名，且 factor_hashes 各值必须是定长摘要，
+        若出现疑似原始硬件明文（完整 MAC/序列号样式）→ 拒绝并告警（契约 §4.3）。
+        fingerprint_schema_version 与 factor_hashes 原样透传，交 LicenseService.offline_issue 签入 License。"""
         ...
 ```
 
 #### 8.2.3 设计说明
 
-- 隐私约束（契约 §4.3）：机器码只带摘要与因子类型名，OPS 解析时若检测到疑似原始硬件明文（如完整 MAC 地址正则）应拒绝，防止客户侧实现违规上送敏感信息。
+- 隐私约束（契约 §4.3）：机器码只带摘要与因子类型名，OPS 解析时若检测到疑似原始硬件明文（如完整 MAC 地址正则、序列号样式）应拒绝，防止客户侧实现违规上送敏感信息。`factor_hashes` 同样校验：各因子值须为定长摘要（前 16 位十六进制），出现完整 MAC/序列号样式即拒绝并告警。
+- 指纹算法版本透传（契约 §2.6.1）：解析得到的 `fingerprint_schema_version` 与 `factor_hashes` 原样交 `LicenseService.offline_issue` 签入 License（§5.3.1），OPS 不重算、不采集。`machine_fingerprint_hash` 校验为完整 64 位十六进制小写。
 - 解析结果与所选实例的 `machine_fingerprint_hash` 比对：一致则正常离线签发；不一致返回 `instanceMatch:false` 告警（不阻断，由管理员确认是否换绑）。
 
 ### 8.3 升级包模块 `package/`
@@ -2184,8 +2394,8 @@ class CompatibilityChecker:
         1. state=published 且 channel/platform 匹配
         2. min_upgradable_version <= current <= max_upgradable_version
         3. requires_feature 为空 或 在 license_features 内
-        4. 取满足条件的最高版本
-        返回：可升级版本 或 (无更新 / 不兼容 UPG-2002 / 未授权 UPG-2003 + reason)
+        4. 取满足条件的最高版本（同时返回其 release_sequence，供 LCS 防降级）
+        返回：可升级版本 + release_sequence 或 (无更新 / 不兼容 UPG-2002 / 未授权 UPG-2003 + reason)
         """
         ...
 ```
@@ -2194,6 +2404,7 @@ class CompatibilityChecker:
 
 - 版本号比较用语义化版本（`packaging.version.Version`），不靠字符串比较。
 - 这是纯领域逻辑，独立可单测（OPS §4.3「版本判断、状态机可测试」）。
+- **防降级序号（契约 §7.2/§7.3、`UPG-2007`）**：每个候选版本携带 `release_sequence`（全局单调递增发布序号），check/manifest 如实下发。**防降级水位判定（拒绝序号 ≤ 已安装序号的旧包，`rollback_allowed=true` 为例外）落在 LCS 侧**——OPS 不持有客户端"已应用最高序号"，故不在 OPS 裁决 `UPG-2007`；OPS 的职责是保证发布时序号单调递增（见 §5.5.1）且如实签入 manifest，杜绝旧包重放绕过的源头。
 
 ### 8.5 模块汇总
 
@@ -2204,9 +2415,9 @@ class CompatibilityChecker:
 | `security/signing` | Ed25519 签名唯一出口 | keystore + canonical | **是** |
 | `security/api_auth` | 对客凭据校验（哈希比对） | repository | 否 |
 | `security/admin_auth` | 管理员口令、会话 | argon2 | 否 |
-| `machinecode/parser` | 机器码解析 + 隐私校验 | canonical | 否 |
+| `machinecode/parser` | 机器码解析 + 隐私校验（factor_hashes 明文检测、schema_version 透传） | canonical | 否 |
 | `package/store` | checksum、流式存取 | hashlib、aiofiles | 否 |
-| `version/compatibility` | 版本兼容纯函数 | packaging | 否 |
+| `version/compatibility` | 版本兼容 + release_sequence 防降级纯函数 | packaging | 否 |
 
 ---
 
@@ -2297,18 +2508,76 @@ def test_find_upgrade_requires_feature():
     assert not decision.update_available and decision.reason == "UPG-2003"
 ```
 
+#### 9.2.5 对客鉴权闭环 / 防重放 / 防降级（契约 §2.4/§2.5/§7）
+
+```python
+async def test_activation_issues_token_and_stores_only_hash():
+    # 激活成功随响应明文下发 instance_token，OPS 只存 SHA-256 哈希（契约 §2.4）
+    result = await license_service.activate(valid_cmd)
+    assert result.instance_token                                   # 明文一次性下发
+    row = await instance_token_repo.get_by_hash(sha256_hex(result.instance_token))
+    assert row.status == "active" and not hasattr(row, "plaintext")  # 库里只有哈希
+
+async def test_bearer_invalid_token_returns_lic_1008():
+    # 缺失/伪造 instance_token 调续租 → LIC-1008（契约 §2.4.2、§10.3）
+    with pytest.raises(OpsError) as e:
+        await api_auth.verify_instance_token("forged-token", expect_instance, expect_license)
+    assert e.value.code == "LIC-1008"
+
+async def test_concurrent_activation_same_code_only_one_succeeds():
+    # 并发激活同一授权码，CAS 消费只成功一次，其余 LIC-1001（契约 §2.5.2、§10.3）
+    results = await asyncio.gather(*[license_service.activate(cmd) for _ in range(5)],
+                                   return_exceptions=True)
+    ok = [r for r in results if not isinstance(r, Exception)]
+    errs = [r for r in results if isinstance(r, OpsError) and r.code == "LIC-1001"]
+    assert len(ok) == 1 and len(errs) == 4
+
+async def test_nonce_replay_returns_svc_3004():
+    # 同 (instance_id, nonce) 二次提交 → SVC-3004（契约 §2.5.1）
+    await api_auth.assert_fresh(inst, nonce, utcnow())
+    with pytest.raises(OpsError) as e:
+        await api_auth.assert_fresh(inst, nonce, utcnow())
+    assert e.value.code == "SVC-3004"
+
+async def test_request_time_skew_returns_svc_3003():
+    # request_time 偏移超 ±300s → SVC-3003（契约 §2.5.1）
+    with pytest.raises(OpsError) as e:
+        await api_auth.assert_fresh(inst, nonce, utcnow() + timedelta(seconds=600))
+    assert e.value.code == "SVC-3003"
+
+async def test_token_rotation_grace_window():
+    # 续租下发 next_instance_token，旧 token 转 grace 仍可用一个周期，写审计 license.token_rotate
+    new_token = await api_auth.rotate_instance_token(old_hash, inst, lic)
+    old_row = await instance_token_repo.get_by_hash(old_hash)
+    assert old_row.status == "grace" and old_row.expires_at is not None
+    assert await audit_has(action="license.token_rotate")
+
+def test_release_sequence_blocks_downgrade():
+    # release_sequence ≤ 已应用水位且 rollback_allowed=false → UPG-2007（契约 §7.3，LCS 侧判定）
+    decision = lcs_guard.check(release_sequence=40, applied_high_watermark=42,
+                               rollback_allowed=False)
+    assert decision.rejected and decision.reason == "UPG-2007"
+
+def test_machine_code_rejects_plaintext_factor():
+    # factor_hashes 含完整 MAC 明文样式 → 解析拒绝（契约 §4.3）
+    with pytest.raises(OpsError) as e:
+        parser.parse(machine_code_with_plaintext_mac)
+    assert e.value.code == "LIC-1007"
+```
+
 ### 9.3 端到端业务流程测试
 
 #### 9.3.1 在线激活全链路（对客面）
 
 | 步骤 | 调用 | 后端处理 | 预期 |
 |---|---|---|---|
-| 1 | `POST /licenses/activations`（有效授权码） | 校验码哈希+实例 active+指纹 | 200 |
+| 1 | `POST /licenses/activations`（有效授权码 + nonce/request_time） | 新鲜度校验 + 授权码 CAS 消费 + 实例 active + 指纹 | 200 |
 | 2 | — | 组装 License + Ed25519 签名 | 含 signature |
-| 3 | — | 落库 license + 首个 lease(v=1) + 审计 | DB 有记录 |
+| 3 | — | 落库 license + 首个 lease(v=1) + 生成 instance_token（只存哈希）+ 审计 | DB 有记录，token 仅存哈希 |
 | 4 | 客户侧验签 | 公钥按 §2.3 验签 | 通过 |
+| 5 | 带 Bearer instance_token 调 `POST /licenses/leases` | verify_instance_token 通过 | 200 active |
 
-验收：返回可验签 License；停用实例后再激活 → `LIC-1003`；指纹不符 → `LIC-1002`；无效码 → `LIC-1001`。
+验收：返回可验签 License + 明文 instance_token（仅此一次）；停用实例后再激活 → `LIC-1003`；指纹不符 → `LIC-1002`；无效/已用码 → `LIC-1001`；缺失/伪造 Bearer 调续租 → `LIC-1008`；重放 nonce → `SVC-3004`；时间偏移超 ±300s → `SVC-3003`。
 
 #### 9.3.2 离线签发闭环（管理面）
 
@@ -2330,6 +2599,8 @@ def test_find_upgrade_requires_feature():
 | 5 | 对客 `POST /updates/check`（授权实例） | update_available=true |
 | 6 | 对客 `POST /updates/download-grant` | 返回限时 download_url |
 | 7 | 下架后再 check | 不再出现该版本 |
+| 8 | 校验 manifest `release_sequence` 单调递增 | 每次发布序号 +1，`uk_versions_release_sequence` 唯一约束生效 |
+| 9 | LCS 安装 ≤ 已应用水位的旧包（无 rollback 标记） | 拒绝 `UPG-2007`（防降级，契约 §7.3，落地在 LCS 侧） |
 
 ### 9.4 契约兼容性测试基线（契约 §10.3）
 
@@ -2341,6 +2612,14 @@ def test_find_upgrade_requires_feature():
 | 不可逆迁移 `reversible=false` | manifest 正确标记，供 LCS 阻断 |
 | 未授权下载 | `UPG-2003` |
 | 授权码/令牌日志脱敏 | 日志中无明文，只有摘要 |
+| 缺失/伪造 `instance_token` 调续租 | 拒绝 `LIC-1008`（契约 §2.4） |
+| 激活成功下发 `instance_token` 且只存哈希 | 响应含明文 token；DB 仅 `token_hash`，无明文（契约 §2.4.1） |
+| 并发激活同一授权码 | CAS 仅首个成功，其余 `LIC-1001`（契约 §2.5.2） |
+| 重放续租请求（同 `(instance_id,nonce)`） | 拒绝 `SVC-3004`（契约 §2.5.1） |
+| 请求时间偏移超 ±300s | 拒绝 `SVC-3003`（契约 §2.5.1） |
+| 续租 `next_instance_token` 轮换 | 旧 token 转 `grace`，宽限后失效，审计 `license.token_rotate` |
+| 安装 ≤ 已发布最高序号的旧包（无 rollback 标记） | manifest `release_sequence` 正确下发，供 LCS 拒绝 `UPG-2007`（契约 §7.3） |
+| `factor_hashes` 含原始硬件明文 | 机器码解析拒绝并告警（契约 §4.3） |
 
 ### 9.5 安全测试要点
 
@@ -2348,6 +2627,8 @@ def test_find_upgrade_requires_feature():
 - 审计不可变：尝试对 `audit_logs` 做 update/delete 应无对应代码路径；表权限可设只读+insert。
 - 脱敏：构造含授权码/令牌的请求，断言审计 `params_digest` 与日志中均无明文。
 - 管理员限流：连续错误密码触发 `locked_until`。
+- 对客凭据：`instance_token` 只存哈希、明文不入库不入日志（契约 §2.4.1）；Bearer 校验失败统一 `LIC-1008`；轮换/重置写审计 `license.token_rotate` / `license.token_reset`。
+- 防重放：`(instance_id, nonce)` 重复触发 `SVC-3004`；`request_time` 偏移超 ±300s 触发 `SVC-3003`；并发激活同码 CAS 仅一个成功。
 
 ---
 
@@ -2361,6 +2642,9 @@ def test_find_upgrade_requires_feature():
 | `OPS_PRIVATE_KEY_PATH` / `OPS_KEY_ID` | 私钥路径与 key_id（部署挂载，受限权限） |
 | `STORAGE_PACKAGES_DIR` / `STORAGE_LICENSES_DIR` | 升级包 / License 文件本地目录 |
 | `DOWNLOAD_TOKEN_TTL_SECONDS` | 下载令牌有效期（默认 3600） |
+| `INSTANCE_TOKEN_GRACE_SECONDS` | 续租轮换后旧 `instance_token` 的 `grace` 宽限期（默认 1 个续租周期，契约 §2.4.3） |
+| `NONCE_FRESHNESS_WINDOW_SECONDS` | 防重放新鲜度窗口 ±值（默认 300，契约 §2.5.1）；超出 `SVC-3003`，窗口内 `(instance_id,nonce)` 重复 `SVC-3004` |
+| `NONCE_CLEANUP_INTERVAL_SECONDS` | `request_nonces` 过期清理周期（按 `seen_at` 清理窗口外旧 nonce） |
 | `ADMIN_SESSION_TTL_SECONDS` | 管理员会话有效期（默认 28800） |
 | `ENVIRONMENT` | production / staging / local（健康检查环境标签） |
 | `DEV_ALLOW_HMAC` | 仅 dev 降级开关，生产必须 false（契约 §2.2） |
@@ -2393,8 +2677,8 @@ graph LR
 | M2 安全核心 | canonical + signing + keystore + 签名闭环单测 + 管理员登录 | M1 |
 | M3 客户/实例 | Customer/Instance 领域 + 管理面 CRUD + 停用护栏 | M2 |
 | M4 License 签发闭环 | 在线签发 + 机器码解析 + 离线签发 + 下载 + 状态机 + 审计 | M3 |
-| M5 激活与续租 | 对客 activations/leases + lease 独立表 + 吊销感知 + 续租≠续期单测 | M4 |
-| M6 版本发布 | 版本生命周期 + 包上传 + 后台 checksum/签 manifest + check/download-grant | M2 |
+| M5 激活与续租 | 对客 activations/leases + lease 独立表 + 吊销感知 + 续租≠续期单测；instance_token 下发/Bearer 校验/轮换/吊销/重置 + nonce 防重放（request_nonces）+ 激活码 CAS（契约 §2.4/§2.5） | M4 |
+| M6 版本发布 | 版本生命周期 + 包上传 + 后台 checksum/签 manifest + check/download-grant + release_sequence 单调分配/防降级序号下发（契约 §7） | M2 |
 | M7 审计与健康 | 审计检索 + 双健康检查 + 私钥隔离 CI 检查 + 加固 | M3~M6 |
 
 ---
@@ -2427,6 +2711,16 @@ graph LR
 
 ---
 
-**文档版本**：v2.0
+## 13. 变更历史
+
+| 版本 | 日期 | 变更内容 | 变更人 |
+|---|---|---|---|
+| v2.0 | 2026-06-10 | 后端详细设计初版：需求追溯、总体架构、技术选型、工程目录、服务详细设计、数据库 DDL、双面 API、模块设计、测试与部署 | Claude |
+| v2.1 | 2026-06-10 | 回填契约 `v1.0 (rev)` 安全闭环补强，对齐契约唯一基准：①对客鉴权闭环——新增 `instance_tokens` 表（只存哈希）、激活随响应一次性下发 `instance_token`、续租/检查更新/下载授权全链路 Bearer 校验、失败 `LIC-1008`、token 轮换(`next_instance_token`)/吊销/重置及审计 `license.token_rotate`/`license.token_reset`（§5.3/5.4/5.7.6、§6.3.10）；②防重放与幂等——请求 `nonce`/`request_time` 新鲜度校验（`SVC-3003`/`SVC-3004`）、新增 `request_nonces` 表、激活码原子 CAS 消费、续租 `server_time` 单调不回退（§5.3.6/5.4.3、§6.3.11、§10.1）；③机器指纹算法版本——`licenses` 新增 `fingerprint_schema_version`/`factor_hashes`、`machine_fingerprint_hash` 改完整 64 位、机器码解析透传与明文检测（§5.7.3、§6.3.3、§8.2）；④升级防降级——`versions` 新增 `release_sequence`(唯一单调)/`rollback_allowed`、发布时分配序号、检查更新下发序号、`UPG-2007`（§5.5/5.6、§6.3.6、§7.4.5）；⑤错误码全集补 `LIC-1008`/`UPG-2007`/`SVC-3003`/`SVC-3004`（§7.5）；⑥测试设计补 token/CAS/nonce/降级单测与 E2E（§9）。 | Claude |
+| v2.2 | 2026-06-10 | 联调缺口补强（对齐契约 §7.2.1 新增）：VersionService 打包侧补**数据库迁移脚本随包交付**——升级包内固定 `migrations/` 目录承载本次迁移脚本（schema 版本前缀命名、覆盖 `from_schema`→`to_schema` 区间、`reversible=true` 配套 `*.down`），该目录整体纳入 `checksum_sha256` 计算与签名保护范围；OPS 只负责打包与完整性保护，脚本内容属 LCS 执行侧（§5.5.1 职责、§5.5.2 `attach_package`/`_finalize_package` docstring）。 | Claude |
+
+---
+
+**文档版本**：v2.2
 **最后更新**：2026-06-10
-**文档状态**：后端详细设计完成，待评审
+**文档状态**：后端详细设计完成（已回填契约 v1.0 rev 安全闭环 + 迁移脚本打包约定），待评审

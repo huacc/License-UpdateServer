@@ -1,0 +1,101 @@
+.license-issue-page,
+.license-list-page {
+  min-width: 0;
+}
+
+.license-mode-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-md);
+  margin-bottom: var(--section-gap);
+}
+
+.license-wizard-main,
+.license-summary {
+  min-height: 520px;
+}
+
+.license-upload-section,
+.license-confirm,
+.license-result-actions,
+.danger-extra-form {
+  display: grid;
+  gap: var(--spacing-md);
+}
+
+.license-file-picker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 88px;
+  gap: var(--spacing-sm);
+  color: var(--primary-700);
+  background: var(--primary-50);
+  border: 1px dashed var(--primary-500);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.license-file-picker input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.license-wizard-actions,
+.license-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-sm);
+  margin-top: var(--section-gap);
+}
+
+.license-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+  color: var(--gray-700);
+}
+
+.license-summary-strip span {
+  font-weight: var(--font-weight-semibold);
+}
+
+.license-filter-row {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) 180px 160px;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-md);
+}
+
+.license-expiry {
+  display: grid;
+  gap: 2px;
+}
+
+.license-expiry span {
+  color: var(--gray-500);
+  font-size: var(--font-size-sm);
+}
+
+.danger-extra-form {
+  margin-top: var(--spacing-md);
+}
+
+.danger-extra-form label {
+  color: var(--gray-700);
+  font-weight: var(--font-weight-medium);
+}
+
+@media (max-width: 900px) {
+  .license-filter-row {
+    grid-template-columns: 1fr;
+  }
+}

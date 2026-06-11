@@ -20,7 +20,8 @@
 | 版本 | 日期 | 修订人 | 修订内容 |
 | --- | --- | --- | --- |
 | v1.0 | 2026-06-09 | Claude | 初始版本，基于 MC-OPS 需求生成 OPS 管理后台 UI 交互需求设计 |
-
+| v1.1 | 2026-06-10 | Claude | 勘误验签算法 RSA→Ed25519（对齐契约 §2.2）；实例详情补 instance_token 凭据状态与吊销/重置入口、指纹算法版本；版本发布补 release_sequence（自动分配，防降级）与 rollback_allowed；信息架构系统模块补实例凭据管理 |
+| v1.2 | 2026-06-10 | Claude | 版本发布补「升级包内 `migrations/` 目录纳入 checksum 校验范围」的回显（发布摘要区、关键交互表、`PackageSignResultDTO` 增 `migrationsIncluded`/`migrationCount`），对齐契约 §7.2.1 数据库迁移脚本交付约定 | 
 ---
 
 ## 方法论说明（重要）
@@ -369,8 +370,9 @@ MerqFin 运维运营服务器（厂商内部后台 · 单管理员）
 └── 系统
     ├── 服务健康与监控
     ├── 签名密钥管理（仅状态与轮换，私钥不可见）
+    ├── 实例凭据管理（instance_token 状态查看 / 吊销 / 重置激活配额，仅哈希后 4 位掩码）
     ├── 管理员安全（改密、会话）
-    └── 服务配置（服务地址、下载令牌有效期、存储路径）
+    └── 服务配置（服务地址、下载令牌有效期、nonce 新鲜度窗口、存储路径）
 ```
 
 > 对照 v2.0：信息架构方法一致（一级模块 + 二级页面 + 资产/列表/详情/设置分型），但模块全部替换为 OPS 域对象。**没有**多角色"系统设置 > 用户权限"——OPS 是单管理员。
@@ -756,7 +758,7 @@ type LicenseStatus =
 │              │ │ 用户上限 50               │ │ │ ⚠️ 指纹漂移检测：无           ││
 │              │ │ 功能     高级模型/批量/    │ │ └──────────────────────────────┘│
 │              │ │          术语导出         │ │ ┌──────────────────────────────┐│
-│              │ │ 验签算法 RSA-2048/SHA-256 │ │ │ 运行状态 (高度200px)          ││
+│              │ │ 验签算法 Ed25519          │ │ │ 运行状态 (高度200px)          ││
 │              │ │ [续租] [吊销] [重新签发]  │ │ │ ─────────────────────────────││
 │              │ └──────────────────────────┘ │ │ 当前版本   v2.0.1             ││
 │              │ ┌──────────────────────────┐ │ │ 最近心跳   2 分钟前           ││
@@ -806,7 +808,8 @@ interface InstanceDetailData {
     signatureAlgorithm: string; // 仅算法名，无密钥
   } | null;
   machineBinding: {
-    fingerprintDigest: string;   // 已脱敏摘要
+    fingerprintDigest: string;   // 已脱敏摘要（完整为 SHA-256 64 位，仅展示前 8 位）
+    fingerprintSchemaVersion: string;  // 指纹算法版本（契约 §2.6.1，当前 "1"）
     tolerancePolicy: string;
     lastVerifiedAt: string | null;
     lastVerifyResult: 'pass' | 'fail' | null;
@@ -819,6 +822,12 @@ interface InstanceDetailData {
     leaseVersion: number;
     lastLeaseAt: string | null;
     leaseStatus: 'normal' | 'abnormal' | 'revoked';
+  };
+  credential: {                  // 实例凭据 instance_token 状态（契约 §2.4，仅状态不含明文）
+    tokenState: 'active' | 'rotating' | 'revoked' | 'none';
+    lastRotatedAt: string | null;
+    // 吊销实例/License 时该实例所有 instance_token 立即失效；
+    // 提供 [吊销凭据] / [重置激活配额] 入口（写审计 license.token_rotate / token_reset）
   };
 }
 ```
@@ -870,7 +879,7 @@ interface InstanceDetailData {
 │ │ [上传机器码文件]                    │   │ │ 🧩 功能：高级模型/批量/     │   │
 │ │ 解析结果：                          │   │ │    术语导出                 │   │
 │ │  实例标识 inst_001 ✅ 匹配          │   │ │ 🔗 机器绑定：a3f9...c21d    │   │
-│ │  指纹摘要 a3f9...c21d               │   │ │ 🔐 签名：RSA-2048/SHA-256   │   │
+│ │  指纹摘要 a3f9...c21d               │   │ │ 🔐 签名：Ed25519            │   │
 │ │  ⚠️ 若与所选实例不一致将阻止签发    │   │ │ ───────────────────────────│   │
 │ └────────────────────────────────────┘   │ │ ⚠️ 私钥仅在服务端使用，     │   │
 │ ┌────────────────────────────────────┐   │ │    不下发、不展示           │   │
@@ -1138,7 +1147,8 @@ interface RevokeLicensePayload {
 | 项 | 规格 / 行为 |
 | --- | --- |
 | 上传区 | 支持拖拽 `.tar.gz`；上传中显示进度条；完成后**自动**计算 checksum、生成并签名 manifest |
-| checksum 回显 | `sha256:` 前缀 + 等宽显示 + ✅ 校验通过徽章；失败显示 🔴 并阻止发布 |
+| 迁移脚本 | 升级包内须固定置 `migrations/` 目录承载本次 DB 迁移脚本（按 schema 版本前缀命名，`reversible=true` 时配套 `*.down`）；该目录**整体纳入 checksum 计算范围**与包体一同被签名保护（契约 §7.2.1）。摘要区回显「📂 迁移脚本：N 个（已纳入 checksum）」；声明 `db_migration.migrates=true` 但包内缺 `migrations/` 时显示 🔴 并阻止发布 |
+| checksum 回显 | `sha256:` 前缀 + 等宽显示 + ✅ 校验通过徽章（含包内 `migrations/`）；失败显示 🔴 并阻止发布 |
 | manifest 签名 | 仅显示「已用服务端私钥签名」状态，不展示签名内容与密钥 |
 | 兼容范围 | 最低版本必填；保存即写入 manifest，供 REQ-MC-OPS-09 检查更新判断 |
 | 草稿 vs 发布 | 草稿可反复编辑；发布后进入「已发布」，出现在客户端检查更新结果 |
@@ -1385,7 +1395,7 @@ interface LicenseStatusBadgeProps {
 │ ────────────────────────────────────────────────────────│
 │ 文件：machine-code-招商证券-prod.json   ✅ 格式合法        │
 │ 实例标识：inst_7f3a…c21          （与所选实例匹配 ✅）     │
-│ 机器指纹摘要：a1b2c3d4…（SHA-256，前16位）                │
+│ 机器指纹摘要：a1b2c3d4…（SHA-256 完整64位，仅展示前16位） │
 │ 采集因子数：4   平台：Linux x86_64                         │
 │ 生成时间：2026-06-08 14:02:11                              │
 │ ────────────────────────────────────────────────────────│
@@ -1423,7 +1433,7 @@ interface MachineCodeVerifyCardProps {
 ```typescript
 interface SignatureBadgeProps {
   state: 'signed' | 'unsigned' | 'missing';
-  algorithm?: string;   // 'Ed25519' | 'RSA-2048' ...
+  algorithm?: string;   // 固定 'Ed25519'（契约 §2.2）
 }
 ```
 
@@ -1631,10 +1641,12 @@ interface IssueLicenseForm {
 interface VersionRecord {
   versionId: string;
   version: string;              // v2.1.0
+  releaseSequence: number;      // 全局单调发布序号（OPS 自动分配，防降级判定用，契约 §7.2）
   releaseDate: string;
   releaseNotes: string;
   channel: ReleaseChannel;
   compatRange: { min: string; max: string };
+  rollbackAllowed: boolean;     // 是否允许降级安装，默认 false（契约 §7.2）
   requiresEntitlement?: { edition?: Edition; features?: FeatureFlag[] };
   state: VersionState;
   package?: UpgradePackageMeta;
@@ -1907,7 +1919,7 @@ interface MachineCodeCardProps {
 // 签名状态标记（§5.3）
 interface SignatureStatusProps {
   signed: boolean;
-  algorithm?: string;             // 如 RSA-PSS-SHA256 / Ed25519
+  algorithm?: string;             // 固定 'Ed25519'（契约 §2.2）
   signedAt?: string;
   signedBy?: string;              // 仅显示操作者标识，不暴露密钥
 }
@@ -2071,6 +2083,8 @@ interface CreateVersionReq {
   maxUpgradableTo?: string;
   channel: 'stable' | 'beta';
   requireLicenseFeature?: string;
+  rollbackAllowed?: boolean;     // 默认 false；true 时为显式降级/回滚包（契约 §7.2），签入 manifest
+  // 注：release_sequence 由 OPS 发布时自动分配单调递增序号，不由请求方传入（契约 §7.2，防降级/防旧包重放）
 }
 // POST /versions/{id}/package 响应（上传+签名结果）
 interface PackageSignResultDTO {
@@ -2078,7 +2092,15 @@ interface PackageSignResultDTO {
   fileSize: number;
   checksum: { algorithm: 'SHA-256'; value: string };
   manifestSigned: boolean;
-  signatureAlgorithm: string;
+  signatureAlgorithm: string;    // 固定 'Ed25519'（契约 §2.2）
+  releaseSequence: number;       // 本次发布分配的单调序号（契约 §7.2）
+  dbMigration?: {                // 包内 migrations/ 探测结果（契约 §7.2.1）
+    present: boolean;            // 包内是否含 migrations/ 目录
+    fromSchema?: string;
+    toSchema?: string;
+    reversible: boolean;         // false 时客户侧转人工确认（UPG-2006）
+    scriptCount: number;         // 已纳入 checksum 的迁移脚本数
+  };
   auditId: string;
 }
 ```
@@ -2267,4 +2289,5 @@ xl/lg：完整列  →  md：隐藏「备注/上传人/上次心跳」并入 too
 | 版本 | 日期 | 变更内容 | 变更人 |
 | --- | --- | --- | --- |
 | v1.0 | 2026-06-09 | 初版。基于 MC-OPS 需求文档 v1.0，借鉴前端重写方案 v2.0 方法论，产出 OPS 控制台 UI 交互需求设计 | Claude |
+| v1.1 | 2026-06-10 | 勘误验签算法 RSA→Ed25519（对齐契约 §2.2）；实例详情补实例凭据（instance_token）状态与吊销/重置入口、指纹算法版本；版本发布补 release_sequence 展示与 rollback_allowed 选项；信息架构系统模块补实例凭据管理 | Claude |
 

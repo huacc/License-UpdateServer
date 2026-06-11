@@ -1,0 +1,53 @@
+.health-page {
+  display: grid;
+  gap: var(--section-gap);
+}
+
+.health-warning {
+  border-color: var(--warning-500);
+}
+
+.health-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--spacing-md);
+}
+
+.health-summary-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--spacing-sm);
+  align-items: start;
+  min-height: 96px;
+  padding: var(--spacing-md);
+  background: var(--gray-50);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.health-keystore {
+  display: inline-flex;
+  gap: var(--spacing-xs);
+  align-items: center;
+}
+
+.health-secret-note {
+  margin-top: var(--spacing-md);
+  margin-bottom: 0;
+}
+
+@media (max-width: 1199px) {
+  .health-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 991px) {
+  .health-summary-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .health-page .ant-table-cell:nth-child(3) {
+    min-width: 320px;
+  }
+}

@@ -1,0 +1,70 @@
+.overview-page {
+  align-items: start;
+}
+
+.overview-metric {
+  grid-column: span 2;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-base);
+  min-height: 96px;
+}
+
+.overview-metric__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  color: var(--primary-700);
+  background: var(--primary-50);
+  border-radius: var(--radius-base);
+}
+
+.overview-metric__label {
+  margin-bottom: 4px;
+  color: var(--gray-600);
+  font-size: var(--font-size-sm);
+}
+
+.overview-todos {
+  display: grid;
+  gap: var(--spacing-base);
+}
+
+.overview-todo-block {
+  padding: var(--spacing-base);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-base);
+}
+
+.overview-todo-block__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--spacing-sm);
+  color: var(--gray-900);
+  font-weight: var(--font-weight-semibold);
+}
+
+.overview-health-list {
+  margin-top: var(--spacing-md);
+}
+
+.overview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+@media (max-width: 1199px) {
+  .overview-metric {
+    grid-column: span 4;
+  }
+}
+
+@media (max-width: 767px) {
+  .overview-metric {
+    grid-column: span 12;
+  }
+}

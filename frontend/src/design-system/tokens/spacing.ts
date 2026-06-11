@@ -1,0 +1,21 @@
+/** OPS 间距、圆角与阴影令牌，追溯 UI §2.3。 */
+export const spacing = {
+  spacingXs: 4,
+  spacingSm: 8,
+  spacingMd: 12,
+  spacingBase: 16,
+  spacingLg: 20,
+  spacingXl: 24,
+  spacing2xl: 32,
+  pagePadding: 24,
+  panelPadding: 20,
+  sectionGap: 24,
+  formItemGap: 16,
+  radiusSm: 4,
+  radiusBase: 6,
+  radiusLg: 8,
+  radiusFull: 999,
+  shadowSm: '0 1px 2px rgba(0,0,0,0.04)',
+  shadowBase: '0 2px 8px rgba(0,0,0,0.06)',
+  shadowModal: '0 8px 32px rgba(0,0,0,0.12)',
+} as const

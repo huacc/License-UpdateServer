@@ -1,0 +1,65 @@
+.audit-page {
+  display: grid;
+  gap: var(--section-gap);
+}
+
+.audit-filter-form {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.4fr) repeat(4, minmax(150px, 1fr)) repeat(2, minmax(140px, 0.8fr)) auto;
+  gap: var(--spacing-md);
+  align-items: end;
+}
+
+.audit-filter-form .ant-form-item {
+  margin-bottom: 0;
+}
+
+.audit-filter-actions {
+  min-width: 148px;
+}
+
+.audit-trace-alert {
+  margin-bottom: var(--spacing-md);
+}
+
+.audit-object-cell,
+.audit-detail-drawer {
+  display: grid;
+  gap: var(--spacing-xs);
+}
+
+.audit-params-digest {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: center;
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.audit-action-tag {
+  margin-inline-end: 0;
+}
+
+.audit-time {
+  color: var(--gray-700);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-sm);
+}
+
+@media (max-width: 1199px) {
+  .audit-filter-form {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 991px) {
+  .audit-filter-form {
+    grid-template-columns: 1fr;
+  }
+
+  .audit-table-panel .ant-table-cell:nth-child(3),
+  .audit-table-panel .ant-table-cell:nth-child(4) {
+    display: none;
+  }
+}

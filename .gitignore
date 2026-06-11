@@ -1,0 +1,39 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local environments
+.venv/
+venv/
+backend/.venv/
+
+# Local configuration and secrets
+.env
+backend/.env
+keys/
+backend/keys/
+
+# Runtime storage and local databases
+storage/
+backend/storage/
+*.db
+*.sqlite
+*.sqlite3
+backend/*.db
+
+# Logs and temporary files
+*.log
+.runtime_logs/
+backend/tests/.runtime/
+tmp/
+temp/
+
+# Frontend/node artifacts reserved for later phases
+node_modules/
+dist/
+build/

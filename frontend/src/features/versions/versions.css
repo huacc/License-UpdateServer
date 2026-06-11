@@ -1,0 +1,66 @@
+.versions-page,
+.version-publish-page {
+  min-width: 0;
+}
+
+.version-wizard-main {
+  min-height: 540px;
+}
+
+.version-upload-section,
+.version-confirm,
+.version-result-actions {
+  display: grid;
+  gap: var(--spacing-md);
+}
+
+.version-file-picker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 88px;
+  gap: var(--spacing-sm);
+  color: var(--primary-700);
+  background: var(--primary-50);
+  border: 1px dashed var(--primary-500);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.version-file-picker input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.version-wizard-actions,
+.version-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-sm);
+  margin-top: var(--section-gap);
+}
+
+.version-package-cell {
+  max-width: 300px;
+}
+
+.version-package-cell .manifest-panel {
+  padding: var(--spacing-sm);
+  border-radius: var(--radius-md);
+}
+
+.version-package-cell .professional-descriptions {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .version-package-cell {
+    max-width: none;
+  }
+}
