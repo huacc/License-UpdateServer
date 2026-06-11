@@ -16,7 +16,8 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import DisabledResourceConflictError, InstanceDisabledOrLicenseRevokedError, ResourceNotFoundError
+from app.core.exceptions import ContractPayloadInvalidError, DisabledResourceConflictError, InstanceDisabledOrLicenseRevokedError, ResourceNotFoundError
+from app.domain.value_objects.business_scope import CustomerType, customer_type_values, owner_customer_type_values
 from app.infrastructure.database.models import Customer
 from app.infrastructure.repositories.customer_repository import CustomerRepository
 from app.services.audit_service import AuditAction, AuditContext, AuditService
@@ -30,6 +31,8 @@ class CreateCustomerCommand:
     """创建客户命令。"""
 
     name: str
+    customer_type: str = CustomerType.END_CUSTOMER.value
+    parent_customer_id: str | None = None
     contact: str | None = None
     note: str | None = None
 
@@ -39,6 +42,8 @@ class UpdateCustomerCommand:
     """编辑客户命令。"""
 
     name: str | None = None
+    customer_type: str | None = None
+    parent_customer_id: str | None = None
     contact: str | None = None
     note: str | None = None
 
@@ -49,6 +54,8 @@ class CustomerQuery:
 
     keyword: str | None = None
     status: str | None = None
+    customer_type: str | None = None
+    parent_customer_id: str | None = None
     limit: int = 100
     offset: int = 0
 
@@ -67,6 +74,16 @@ def _ensure_audit_context(context: AuditContext | None) -> AuditContext:
     return context or AuditContext(request_id=f"req_{uuid4().hex}", operator="admin")
 
 
+def _normalize_parent_customer_id(parent_customer_id: str | None) -> str | None:
+    """规范化上级客户 ID，空字符串视为未绑定。"""
+
+    logger.info("规范化上级客户 ID，意图=兼容前端表单清空归属方")
+    if parent_customer_id is None:
+        return None
+    stripped = parent_customer_id.strip()
+    return stripped or None
+
+
 class CustomerService:
     """客户应用服务。"""
 
@@ -74,17 +91,57 @@ class CustomerService:
         """初始化客户服务。"""
 
         logger.info("初始化客户服务，意图=绑定客户仓储与审计服务")
+        self.session = session
         self.repository = CustomerRepository(session)
         self.audit_service = AuditService(session)
+
+    async def _validate_customer_role(
+        self,
+        *,
+        customer_type: str,
+        parent_customer_id: str | None,
+        current_customer_id: str | None = None,
+    ) -> str | None:
+        """校验客户角色与上级归属关系，并返回规范化后的上级 ID。"""
+
+        logger.info(
+            "校验客户角色与归属关系，意图=保证最终客户只绑定到渠道或销售",
+            extra={"customer_type": customer_type, "parent_customer_id": parent_customer_id},
+        )
+        if customer_type not in customer_type_values():
+            raise ContractPayloadInvalidError(message="客户角色必须是 end_customer、channel 或 sales")
+        normalized_parent_id = _normalize_parent_customer_id(parent_customer_id)
+        if customer_type in owner_customer_type_values():
+            if normalized_parent_id is not None:
+                raise ContractPayloadInvalidError(message="渠道和销售不能绑定上级客户")
+            return None
+        if normalized_parent_id is None:
+            return None
+        if normalized_parent_id == current_customer_id:
+            raise ContractPayloadInvalidError(message="客户不能绑定自己作为上级")
+        parent = await self.repository.get(normalized_parent_id)
+        if parent is None:
+            raise ResourceNotFoundError(message="渠道或销售不存在")
+        if parent.customer_type not in owner_customer_type_values():
+            raise ContractPayloadInvalidError(message="最终客户只能绑定到渠道或销售")
+        if parent.status != "active":
+            raise DisabledResourceConflictError(message="渠道或销售已停用，不能继续绑定最终客户")
+        return normalized_parent_id
 
     async def create(self, command: CreateCustomerCommand, *, context: AuditContext | None = None) -> Customer:
         """创建客户并记录成功审计。"""
 
         logger.info("创建客户，意图=新增客户台账记录", extra={"customer_name": command.name})
         ctx = _ensure_audit_context(context)
+        parent_customer_id = await self._validate_customer_role(
+            customer_type=command.customer_type,
+            parent_customer_id=command.parent_customer_id,
+        )
         customer = Customer(
             id=f"cust_{uuid4().hex[:24]}",
             name=command.name,
+            customer_type=command.customer_type,
+            parent_customer_id=parent_customer_id,
             contact=command.contact,
             note=command.note,
             status="active",
@@ -120,7 +177,18 @@ class CustomerService:
             )
             raise ResourceNotFoundError(message="客户不存在")
 
-        values: dict[str, object] = {"updated_at": utc_now()}
+        next_customer_type = command.customer_type or customer.customer_type
+        next_parent_customer_id = command.parent_customer_id if command.parent_customer_id is not None else customer.parent_customer_id
+        if next_customer_type in owner_customer_type_values():
+            logger.info("清空渠道或销售上级归属，意图=保证渠道与销售处于同级客户角色")
+            next_parent_customer_id = None
+        normalized_parent_id = await self._validate_customer_role(
+            customer_type=next_customer_type,
+            parent_customer_id=next_parent_customer_id,
+            current_customer_id=customer.id,
+        )
+
+        values: dict[str, object] = {"updated_at": utc_now(), "customer_type": next_customer_type, "parent_customer_id": normalized_parent_id}
         if command.name is not None:
             values["name"] = command.name
         if command.contact is not None:
@@ -201,6 +269,8 @@ class CustomerService:
         return await self.repository.search(
             keyword=actual_query.keyword,
             status=actual_query.status,
+            customer_type=actual_query.customer_type,
+            parent_customer_id=actual_query.parent_customer_id,
             limit=actual_query.limit,
             offset=actual_query.offset,
         )

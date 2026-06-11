@@ -14,7 +14,7 @@ from app.api.admin_v1.schemas import VersionCreateRequest
 from app.api.middleware.request_context import get_request_id_from_request
 from app.core.exceptions import ResourceNotFoundError
 from app.dependencies import current_admin
-from app.infrastructure.database.models import Version
+from app.infrastructure.database.models import Product, Version
 from app.infrastructure.database.session import get_db
 from app.services.admin_auth_service import AdminPrincipal
 from app.services.audit_service import AuditContext
@@ -47,12 +47,16 @@ def admin_response(request: Request, data: Any = None, message: str = "") -> dic
     return {"success": True, "data": data, "message": message, "requestId": get_request_id_from_request(request)}
 
 
-def version_body(version_row: Version) -> dict[str, Any]:
+async def version_body(version_row: Version, db: AsyncSession) -> dict[str, Any]:
     """转换版本 ORM 为管理面 camelCase 响应。"""
 
     logger.info("转换版本响应体，意图=输出 UI 约定字段")
+    product = await db.get(Product, version_row.product_id)
     return {
         "id": version_row.id,
+        "productId": version_row.product_id,
+        "productCode": product.code if product is not None else version_row.product_id,
+        "productName": product.name if product is not None else version_row.product_id,
         "version": version_row.version,
         "channel": version_row.channel,
         "platform": version_row.platform,
@@ -82,6 +86,7 @@ async def list_versions(
     db: Annotated[AsyncSession, Depends(get_db)],
     principal: Annotated[AdminPrincipal, Depends(current_admin)],
     channel: str | None = None,
+    product_id: str | None = None,
     state: str | None = None,
     platform: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
@@ -91,6 +96,8 @@ async def list_versions(
 
     logger.info("调用版本列表 API，意图=分页筛选版本发布记录", extra={"username": principal.username})
     statement = select(Version)
+    if product_id is not None:
+        statement = statement.where(Version.product_id == product_id)
     if channel is not None:
         statement = statement.where(Version.channel == channel)
     if state is not None:
@@ -100,7 +107,7 @@ async def list_versions(
     count_statement = select(func.count()).select_from(statement.order_by(None).subquery())
     rows = (await db.scalars(statement.order_by(Version.release_sequence.desc()).limit(limit).offset(offset))).all()
     total = int(await db.scalar(count_statement) or 0)
-    return admin_response(request, {"items": [version_body(row) for row in rows], "total": total, "page": offset // limit + 1, "pageSize": limit})
+    return admin_response(request, {"items": [await version_body(row, db) for row in rows], "total": total, "page": offset // limit + 1, "pageSize": limit})
 
 
 @router.post("")
@@ -115,6 +122,7 @@ async def create_version(
     service = VersionService(db)
     version_row = await service.create_version(
         CreateVersionCommand(
+            product_id=payload.product_id,
             version=payload.version,
             platform=payload.platform,
             min_upgradable_version=payload.min_upgradable_version,
@@ -128,7 +136,7 @@ async def create_version(
         context=context_from_request(request, principal),
     )
     await db.commit()
-    return admin_response(request, version_body(version_row), "版本已创建")
+    return admin_response(request, await version_body(version_row, db), "版本已创建")
 
 
 @router.get("/{version_id}")
@@ -144,7 +152,7 @@ async def get_version(
     version_row = await db.get(Version, version_id)
     if version_row is None:
         raise ResourceNotFoundError(message="版本不存在")
-    return admin_response(request, version_body(version_row))
+    return admin_response(request, await version_body(version_row, db))
 
 
 @router.post("/{version_id}/package")
@@ -163,7 +171,7 @@ async def upload_package(
         context=context_from_request(request, principal),
     )
     await db.commit()
-    return admin_response(request, version_body(version_row), "升级包已签名")
+    return admin_response(request, await version_body(version_row, db), "升级包已签名")
 
 
 @router.post("/{version_id}/publish")
@@ -177,7 +185,7 @@ async def publish_version(
 
     version_row = await VersionService(db).publish(version_id, context=context_from_request(request, principal))
     await db.commit()
-    return admin_response(request, version_body(version_row), "版本已发布")
+    return admin_response(request, await version_body(version_row, db), "版本已发布")
 
 
 @router.post("/{version_id}/unpublish")
@@ -191,7 +199,7 @@ async def unpublish_version(
 
     version_row = await VersionService(db).unpublish(version_id, context=context_from_request(request, principal))
     await db.commit()
-    return admin_response(request, version_body(version_row), "版本已下架")
+    return admin_response(request, await version_body(version_row, db), "版本已下架")
 
 
 @router.get("/{version_id}/manifest")

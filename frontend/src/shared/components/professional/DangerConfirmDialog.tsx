@@ -14,6 +14,7 @@ export type DangerAction =
   | 'disable_instance'
   | 'deactivate_instance'
   | 'disable_customer'
+  | 'disable_product'
 
 /** 危险操作确认框入参。 */
 export interface DangerConfirmDialogProps {

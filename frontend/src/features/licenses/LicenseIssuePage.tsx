@@ -21,7 +21,7 @@ import { Download, FileKey2, ShieldCheck, UploadCloud } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 
-import { customersApi, instancesApi, licensesApi } from '@/shared/api'
+import { customersApi, instancesApi, licensesApi, productsApi } from '@/shared/api'
 import { MachineCodeVerifyCard, SignatureBadge } from '@/shared/components/professional'
 import { t } from '@/shared/i18n'
 import type {
@@ -31,6 +31,7 @@ import type {
   LicenseDownloadDTO,
   LicenseIssueResultDTO,
   MachineCodeParseDTO,
+  ProductRecord,
 } from '@/shared/types'
 import { logInfo } from '@/shared/utils/logger'
 import './licenses.css'
@@ -163,6 +164,7 @@ export function LicenseIssuePage() {
   const steps = useMemo(() => buildSteps(mode), [mode])
   const [currentStep, setCurrentStep] = useState(0)
   const currentKey = steps[currentStep]?.key ?? 'target'
+  const [selectedProductId, setSelectedProductId] = useState<string>()
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>()
   const [selectedInstanceId, setSelectedInstanceId] = useState<string>()
   const [machineCode, setMachineCode] = useState<MachineCodeParseDTO>()
@@ -172,17 +174,25 @@ export function LicenseIssuePage() {
   const [degradation, setDegradation] = useState<DegradationState>(initialDegradation)
   const [issueResult, setIssueResult] = useState<LicenseIssueResultDTO>()
 
+  const productsQuery = useQuery({
+    queryKey: ['p13-issue', 'products'],
+    queryFn: () => productsApi.list({ pageSize: 100, status: 'active' }),
+  })
+  const products = useMemo(() => productsQuery.data?.items ?? [], [productsQuery.data?.items])
+  const selectedProduct = products.find((item) => item.id === selectedProductId) ?? products[0]
+
   const customersQuery = useQuery({
     queryKey: ['p13-issue', 'customers'],
-    queryFn: () => customersApi.list({ pageSize: 100 }),
+    queryFn: () => customersApi.list({ pageSize: 100, customerType: 'end_customer' }),
   })
   const customers = useMemo(() => customersQuery.data?.items ?? [], [customersQuery.data?.items])
   const selectedCustomer = customers.find((item) => item.id === selectedCustomerId) ?? customers[0]
 
   const instancesQuery = useQuery({
-    queryKey: ['p13-issue', 'instances', selectedCustomer?.id],
-    queryFn: () => instancesApi.list({ customerId: selectedCustomer?.id, pageSize: 100 }),
-    enabled: Boolean(selectedCustomer?.id),
+    queryKey: ['p13-issue', 'instances', selectedCustomer?.id, selectedProduct?.id],
+    queryFn: () =>
+      instancesApi.list({ customerId: selectedCustomer?.id, productId: selectedProduct?.id, pageSize: 100 }),
+    enabled: Boolean(selectedCustomer?.id && selectedProduct?.id),
   })
   const instances = useMemo(() => instancesQuery.data?.items ?? [], [instancesQuery.data?.items])
   const selectedInstance = instances.find((item) => item.id === selectedInstanceId) ?? instances[0]
@@ -212,6 +222,7 @@ export function LicenseIssuePage() {
       const payload = {
         mode,
         customerId: selectedCustomer.id,
+        productId: selectedProduct?.id,
         instanceId: selectedInstance.id,
         edition: entitlement.edition,
         validFrom: entitlement.validFrom,
@@ -235,6 +246,7 @@ export function LicenseIssuePage() {
         intent: '提交 License 签发向导终态请求',
         mode,
         instanceId: selectedInstance.id,
+        productId: selectedProduct?.id,
       })
       return mode === 'offline' ? licensesApi.issueOffline(payload) : licensesApi.issue(payload)
     },
@@ -315,10 +327,27 @@ export function LicenseIssuePage() {
             <Divider />
             {currentKey === 'target' && (
               <Form layout="vertical">
+                <Form.Item label="产品" required>
+                  <Select
+                    loading={productsQuery.isLoading}
+                    options={products.map((item: ProductRecord) => ({
+                      label: `${item.name} / ${item.code}`,
+                      value: item.id,
+                    }))}
+                    value={selectedProduct?.id}
+                    onChange={(value) => {
+                      setSelectedProductId(value)
+                      setSelectedInstanceId(undefined)
+                    }}
+                  />
+                </Form.Item>
                 <Form.Item label="客户" required>
                   <Select
                     loading={customersQuery.isLoading}
-                    options={customers.map((item: CustomerRecord) => ({ label: item.name, value: item.id }))}
+                    options={customers.map((item: CustomerRecord) => ({
+                      label: `${item.name} / ${item.parentCustomerName ?? '直销'}`,
+                      value: item.id,
+                    }))}
                     value={selectedCustomer?.id}
                     onChange={(value) => {
                       setSelectedCustomerId(value)
@@ -494,6 +523,7 @@ export function LicenseIssuePage() {
                   column={1}
                   items={[
                     { key: 'mode', label: '签发模式', children: mode === 'offline' ? '离线签发' : '在线签发' },
+                    { key: 'product', label: '产品', children: selectedProduct?.name ?? '-' },
                     { key: 'customer', label: '客户', children: selectedCustomer?.name ?? '-' },
                     { key: 'instance', label: '实例', children: selectedInstance?.name ?? '-' },
                     {
@@ -568,6 +598,7 @@ export function LicenseIssuePage() {
               column={1}
               items={[
                 { key: 'result', label: '结果', children: buildIssueResultText(mode, issueResult) },
+                { key: 'product', label: '产品', children: selectedProduct?.name ?? '-' },
                 { key: 'customer', label: '客户', children: selectedCustomer?.name ?? '-' },
                 { key: 'instance', label: '实例', children: selectedInstance?.name ?? '-' },
                 {

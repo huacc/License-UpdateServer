@@ -24,11 +24,26 @@ export interface AdminPage<TItem> {
 export interface CustomerDTO {
   id: string
   name: string
+  customerType?: 'end_customer' | 'channel' | 'sales'
+  parentCustomerId?: string
+  parentCustomerName?: string
   contact?: string
   note?: string
   status: 'active' | 'disabled'
   instanceCount: number
+  productCount?: number
   createdAt: string
+}
+
+/** 产品主数据视图模型。 */
+export interface ProductDTO {
+  id: string
+  code: string
+  name: string
+  description?: string
+  status: 'active' | 'disabled'
+  createdAt: string
+  updatedAt?: string
 }
 
 /** 实例列表和详情基础视图模型。 */
@@ -36,6 +51,12 @@ export interface InstanceDTO {
   id: string
   customerId: string
   customerName: string
+  customerType?: 'end_customer' | 'channel' | 'sales'
+  ownerCustomerId?: string
+  ownerCustomerName?: string
+  productId?: string
+  productCode?: string
+  productName?: string
   name: string
   environment: 'prod' | 'staging' | 'internal' | 'dr'
   status: 'active' | 'inactive' | 'disabled'
@@ -54,7 +75,15 @@ export interface InstanceDTO {
 /** License 台账视图模型。 */
 export interface LicenseDTO {
   id: string
+  customerId?: string
   customerName: string
+  ownerCustomerId?: string
+  ownerCustomerName?: string
+  customerProductBindingId?: string
+  productId?: string
+  productCode?: string
+  productName?: string
+  instanceId?: string
   instanceName: string
   edition: 'trial' | 'standard' | 'enterprise'
   state: LicenseBadgeState
@@ -66,6 +95,9 @@ export interface LicenseDTO {
 /** 版本发布视图模型。 */
 export interface VersionDTO {
   id: string
+  productId?: string
+  productCode?: string
+  productName?: string
   version: string
   platform: string
   channel: 'stable' | 'beta' | 'internal'
@@ -159,5 +191,6 @@ export type {
   LicenseRecord,
   MachineCodeParseDTO,
 } from './license'
+export type { ProductRecord, ProductStatus } from './product'
 export type { FingerprintDisplay, MaskedSecret } from './security'
 export type { DbMigrationInfo, PackageSignResultDTO, UpgradePackageMeta, VersionRecord } from './version'

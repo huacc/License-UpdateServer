@@ -10,6 +10,7 @@ import { InstanceDetailPage } from '@/features/instances/InstanceDetailPage'
 import { LicenseIssuePage } from '@/features/licenses/LicenseIssuePage'
 import { LicenseListPage } from '@/features/licenses/LicenseListPage'
 import { OverviewPage } from '@/features/overview/OverviewPage'
+import { ProductsPage } from '@/features/products/ProductsPage'
 import { VersionsPage } from '@/features/versions/VersionsPage'
 
 /** P10-P13 主路由表。 */
@@ -21,6 +22,7 @@ export const appRoutes: RouteObject[] = [
     children: [
       { index: true, element: <Navigate replace to="/overview" /> },
       { path: 'overview', element: <OverviewPage /> },
+      { path: 'products', element: <ProductsPage /> },
       { path: 'customers', element: <CustomersPage /> },
       { path: 'instances/:instanceId', element: <InstanceDetailPage /> },
       { path: 'licenses', element: <LicenseListPage /> },

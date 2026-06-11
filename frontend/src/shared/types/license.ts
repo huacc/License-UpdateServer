@@ -5,6 +5,12 @@ export interface LicenseRecord {
   licenseId: string
   customerId: string
   customerName: string
+  ownerCustomerId?: string
+  ownerCustomerName?: string
+  customerProductBindingId?: string
+  productId: string
+  productCode?: string
+  productName: string
   instanceId: string
   instanceName: string
   edition: Edition
@@ -36,6 +42,7 @@ export interface MachineCodeParseDTO {
 export interface IssueLicenseForm {
   mode: 'online' | 'offline'
   customerId: string
+  productId?: string
   instanceId: string
   edition: Edition
   validFrom: string

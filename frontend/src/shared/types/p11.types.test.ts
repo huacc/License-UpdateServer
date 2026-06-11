@@ -37,9 +37,13 @@ describe('P11 TypeScript 类型定义验收', () => {
     }
     const customer: CustomerRecord = {
       createdAt: '2026-06-11T02:30:00Z',
+      customerType: 'end_customer',
       id: 'cust_cmb',
       instanceCount: 1,
       name: '招商证券',
+      parentCustomerId: 'cust_channel_east',
+      parentCustomerName: '华东渠道',
+      productCount: 1,
       status: 'active',
     }
     const instance: InstanceDetailData = {
@@ -51,6 +55,10 @@ describe('P11 TypeScript 类型定义验收', () => {
       fingerprintSchemaVersion: 'mc-fp-v1',
       id: 'inst_cmb_prod',
       name: '生产实例',
+      ownerCustomerId: 'cust_channel_east',
+      ownerCustomerName: '华东渠道',
+      productId: 'prod_merqfin',
+      productName: 'MerqFin',
       status: 'active',
     }
     const license: LicenseRecord = {
@@ -67,12 +75,18 @@ describe('P11 TypeScript 类型定义验收', () => {
       licenseId: 'lic_cmb_001',
       machineFingerprintHash: instance.fingerprintHash ?? '',
       maxUsers: 100,
+      ownerCustomerId: 'cust_channel_east',
+      ownerCustomerName: '华东渠道',
+      productId: 'prod_merqfin',
+      productName: 'MerqFin',
       signatureAlgorithm: 'Ed25519',
       state: 'valid',
     }
     const version: VersionRecord = {
       channel: 'stable',
       compatRange: { max: 'v2.1.x', min: 'v2.1.0' },
+      productId: 'prod_merqfin',
+      productName: 'MerqFin',
       releaseDate: '2026-06-11T02:30:00Z',
       releaseSequence: 44,
       release_sequence: 44,

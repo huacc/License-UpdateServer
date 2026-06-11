@@ -3,9 +3,9 @@ import { Button, Input, Select, Space, Table, Tabs, Tag, Typography, message } f
 import type { ColumnsType } from 'antd/es/table'
 import { ClipboardList, FilePlus2, RefreshCw, RotateCw, Search, ShieldOff } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
-import { customersApi, licensesApi } from '@/shared/api'
+import { customersApi, licensesApi, productsApi } from '@/shared/api'
 import { AuditTrailLink, DangerConfirmDialog, LicenseStatusBadge } from '@/shared/components/professional'
 import type { Edition, LicenseRecord, LicenseState } from '@/shared/types'
 import { logInfo } from '@/shared/utils/logger'
@@ -57,26 +57,40 @@ function buildLicenseSummary(rows: LicenseRecord[]) {
 /** 判断 License 是否符合当前本地筛选条件。 */
 function matchLicenseFilters(
   item: LicenseRecord,
-  filters: { tab: LicenseTabKey; keyword: string; customerId?: string; edition?: Edition },
+  filters: {
+    tab: LicenseTabKey
+    keyword: string
+    customerId?: string
+    productId?: string
+    ownerCustomerId?: string
+    edition?: Edition
+  },
 ) {
   const matchedTab = filters.tab === 'all' || item.state === filters.tab
   const matchedKeyword =
     !filters.keyword ||
     item.licenseId.includes(filters.keyword) ||
     item.customerName.includes(filters.keyword) ||
-    item.instanceName.includes(filters.keyword)
+    item.instanceName.includes(filters.keyword) ||
+    item.productName.includes(filters.keyword) ||
+    item.ownerCustomerName?.includes(filters.keyword)
   const matchedCustomer = !filters.customerId || item.customerId === filters.customerId
+  const matchedProduct = !filters.productId || item.productId === filters.productId
+  const matchedOwner = !filters.ownerCustomerId || item.ownerCustomerId === filters.ownerCustomerId
   const matchedEdition = !filters.edition || item.edition === filters.edition
-  return matchedTab && matchedKeyword && matchedCustomer && matchedEdition
+  return matchedTab && matchedKeyword && matchedCustomer && matchedProduct && matchedOwner && matchedEdition
 }
 
 /** License 全量台账与吊销页面，追溯 UI §4.5 与执行计划 P13.2。 */
 export function LicenseListPage() {
   const queryClient = useQueryClient()
+  const [searchParams] = useSearchParams()
   const [messageApi, messageContextHolder] = message.useMessage()
   const [activeTab, setActiveTab] = useState<LicenseTabKey>('all')
   const [keyword, setKeyword] = useState('')
+  const [productId, setProductId] = useState<string | undefined>(searchParams.get('productId') ?? undefined)
   const [customerId, setCustomerId] = useState<string>()
+  const [ownerCustomerId, setOwnerCustomerId] = useState<string>()
   const [edition, setEdition] = useState<Edition>()
   const [revokeTarget, setRevokeTarget] = useState<RevokeTarget | null>(null)
 
@@ -88,12 +102,26 @@ export function LicenseListPage() {
     queryKey: ['p13-license-list', 'customers'],
     queryFn: () => customersApi.list({ pageSize: 100 }),
   })
+  const productsQuery = useQuery({
+    queryKey: ['p13-license-list', 'products'],
+    queryFn: () => productsApi.list({ pageSize: 100 }),
+  })
 
   const licenses = useMemo(() => licensesQuery.data?.items ?? [], [licensesQuery.data?.items])
+  const ownerCustomers = useMemo(
+    () =>
+      (customersQuery.data?.items ?? []).filter(
+        (item) => item.customerType === 'channel' || item.customerType === 'sales',
+      ),
+    [customersQuery.data?.items],
+  )
   const summary = useMemo(() => buildLicenseSummary(licenses), [licenses])
   const visibleLicenses = useMemo(
-    () => licenses.filter((item) => matchLicenseFilters(item, { tab: activeTab, keyword, customerId, edition })),
-    [activeTab, customerId, edition, keyword, licenses],
+    () =>
+      licenses.filter((item) =>
+        matchLicenseFilters(item, { tab: activeTab, keyword, customerId, productId, ownerCustomerId, edition }),
+      ),
+    [activeTab, customerId, edition, keyword, licenses, ownerCustomerId, productId],
   )
 
   const revokeMutation = useMutation({
@@ -117,7 +145,14 @@ export function LicenseListPage() {
         </Link>
       ),
     },
+    {
+      title: '产品',
+      dataIndex: 'productName',
+      width: 120,
+      render: (value: string, row) => <Tag color="blue">{value || row.productId}</Tag>,
+    },
     { title: '客户', dataIndex: 'customerName', width: 140 },
+    { title: '归属', dataIndex: 'ownerCustomerName', width: 140, render: (value?: string) => value ?? '直销' },
     { title: '实例', dataIndex: 'instanceName', width: 140 },
     {
       title: '版本',
@@ -214,12 +249,35 @@ export function LicenseListPage() {
           />
           <Select
             allowClear
+            aria-label="产品筛选"
+            loading={productsQuery.isLoading}
+            options={(productsQuery.data?.items ?? []).map((item) => ({
+              label: `${item.name} / ${item.code}`,
+              value: item.id,
+            }))}
+            placeholder="产品"
+            value={productId}
+            onChange={setProductId}
+          />
+          <Select
+            allowClear
             aria-label="客户筛选"
             loading={customersQuery.isLoading}
-            options={(customersQuery.data?.items ?? []).map((item) => ({ label: item.name, value: item.id }))}
+            options={(customersQuery.data?.items ?? [])
+              .filter((item) => item.customerType === 'end_customer')
+              .map((item) => ({ label: item.name, value: item.id }))}
             placeholder="客户"
             value={customerId}
             onChange={setCustomerId}
+          />
+          <Select
+            allowClear
+            aria-label="归属筛选"
+            loading={customersQuery.isLoading}
+            options={ownerCustomers.map((item) => ({ label: item.name, value: item.id }))}
+            placeholder="渠道/销售"
+            value={ownerCustomerId}
+            onChange={setOwnerCustomerId}
           />
           <Select
             allowClear

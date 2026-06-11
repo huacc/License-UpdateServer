@@ -23,6 +23,7 @@ class InstanceRepository(BaseRepository[Instance]):
         self,
         *,
         customer_id: str | None = None,
+        product_id: str | None = None,
         environment: str | None = None,
         status: str | None = None,
         limit: int = 100,
@@ -34,6 +35,7 @@ class InstanceRepository(BaseRepository[Instance]):
             "检索实例列表，意图=为管理面实例台账提供分页过滤",
             extra={
                 "customer_id": customer_id,
+                "product_id": product_id,
                 "environment": environment,
                 "status": status,
                 "limit": limit,
@@ -43,6 +45,8 @@ class InstanceRepository(BaseRepository[Instance]):
         statement = select(Instance)
         if customer_id is not None:
             statement = statement.where(Instance.customer_id == customer_id)
+        if product_id is not None:
+            statement = statement.where(Instance.product_id == product_id)
         if environment is not None:
             statement = statement.where(Instance.environment == environment)
         if status is not None:

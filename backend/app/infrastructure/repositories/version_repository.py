@@ -26,27 +26,36 @@ class VersionRepository(BaseRepository[Version]):
         result = await self.session.scalar(select(func.max(Version.release_sequence)))
         return int(result or 0)
 
-    async def get_by_version(self, version: str, *, platform: str | None = None) -> Version | None:
+    async def get_by_version(self, version: str, *, platform: str | None = None, product_id: str | None = None) -> Version | None:
         """按版本号和可选平台读取版本记录。"""
 
-        logger.info("按版本号读取版本记录，意图=下载授权和发布去重使用", extra={"version": version})
+        logger.info(
+            "按版本号读取版本记录，意图=下载授权和发布去重使用",
+            extra={"version": version, "platform": platform, "product_id": product_id},
+        )
         statement = select(Version).where(Version.version == version)
         if platform is not None:
             statement = statement.where(Version.platform == platform)
+        if product_id is not None:
+            statement = statement.where(Version.product_id == product_id)
         result = await self.session.scalars(statement)
         return result.first()
 
-    async def list_published(self, *, platform: str, channel: str) -> Sequence[Version]:
+    async def list_published(self, *, platform: str, channel: str, product_id: str | None = None) -> Sequence[Version]:
         """读取指定平台与通道的已发布版本。"""
 
-        logger.info("读取已发布版本，意图=供检查更新按平台和通道过滤", extra={"platform": platform, "channel": channel})
-        result = await self.session.scalars(
-            select(Version).where(
-                Version.state == "published",
-                Version.platform == platform,
-                Version.channel == channel,
-            )
+        logger.info(
+            "读取已发布版本，意图=供检查更新按产品、平台和通道过滤",
+            extra={"platform": platform, "channel": channel, "product_id": product_id},
         )
+        statement = select(Version).where(
+            Version.state == "published",
+            Version.platform == platform,
+            Version.channel == channel,
+        )
+        if product_id is not None:
+            statement = statement.where(Version.product_id == product_id)
+        result = await self.session.scalars(statement)
         return result.all()
 
     async def mark_state(self, version_row: Version, state: str) -> Version:

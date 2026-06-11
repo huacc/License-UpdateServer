@@ -15,7 +15,17 @@ from sqlalchemy import DateTime, JSON, create_engine, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database.base import Base
-from app.infrastructure.database.models import Admin, AuditLog, Customer, Instance, Lease, License, RequestNonce
+from app.infrastructure.database.models import (
+    Admin,
+    AuditLog,
+    Customer,
+    CustomerProductBinding,
+    Instance,
+    Lease,
+    License,
+    Product,
+    RequestNonce,
+)
 from app.infrastructure.database.session import AsyncSessionLocal
 from app.settings import settings
 
@@ -23,11 +33,13 @@ from app.settings import settings
 TEST_ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_model_metadata_contains_12_business_tables() -> None:
-    """验证 ORM metadata 收集了 12 张业务表。"""
+def test_model_metadata_contains_14_business_tables() -> None:
+    """验证 ORM metadata 收集了 14 张业务表。"""
 
     expected_tables = {
+        "products",
         "customers",
+        "customer_product_bindings",
         "instances",
         "licenses",
         "leases",
@@ -46,6 +58,8 @@ def test_model_metadata_contains_12_business_tables() -> None:
 def test_orm_uses_generic_json_and_timezone_datetime() -> None:
     """验证 ORM 使用通用 JSON 与 DateTime(timezone=True)。"""
 
+    assert Product.__table__.c.created_at.type.timezone is True
+    assert CustomerProductBinding.__table__.c.created_at.type.timezone is True
     assert isinstance(License.__table__.c.features.type, JSON)
     assert isinstance(License.__table__.c.degradation_policy.type, JSON)
     assert isinstance(License.__table__.c.signed_payload.type, JSON)
@@ -73,22 +87,38 @@ def test_audit_log_model_has_no_update_or_delete_methods() -> None:
     assert not hasattr(AuditLog, "delete")
 
 
-def test_sqlite_database_has_12_tables_and_required_columns() -> None:
-    """验证 Alembic 在 SQLite 中创建了 12 张业务表和关键字段。"""
+def test_sqlite_database_has_14_tables_and_required_columns() -> None:
+    """验证 Alembic 在 SQLite 中创建了 14 张业务表和关键字段。"""
 
     engine = create_engine(settings.sync_database_url)
     inspector = inspect(engine)
     business_tables = set(inspector.get_table_names()) - {"alembic_version"}
-    assert len(business_tables) == 12
+    assert len(business_tables) == 14
+    assert {"products", "customer_product_bindings"} <= business_tables
+
+    customer_columns = {column["name"] for column in inspector.get_columns("customers")}
+    assert {"customer_type", "parent_customer_id"} <= customer_columns
+
+    binding_columns = {column["name"] for column in inspector.get_columns("customer_product_bindings")}
+    assert {"product_id", "end_customer_id", "owner_customer_id", "status"} <= binding_columns
 
     license_columns = {column["name"] for column in inspector.get_columns("licenses")}
-    assert {"fingerprint_schema_version", "factor_hashes", "machine_fingerprint_hash", "degradation_policy", "signed_payload"} <= license_columns
+    assert {
+        "fingerprint_schema_version",
+        "factor_hashes",
+        "machine_fingerprint_hash",
+        "degradation_policy",
+        "signed_payload",
+        "product_id",
+        "owner_customer_id",
+        "customer_product_binding_id",
+    } <= license_columns
 
     instance_columns = {column["name"] for column in inspector.get_columns("instances")}
-    assert {"machine_fingerprint_hash", "last_heartbeat_at", "current_version", "status"} <= instance_columns
+    assert {"machine_fingerprint_hash", "last_heartbeat_at", "current_version", "status", "product_id"} <= instance_columns
 
     version_columns = {column["name"] for column in inspector.get_columns("versions")}
-    assert {"release_sequence", "rollback_allowed", "db_migration", "signed_manifest", "state"} <= version_columns
+    assert {"release_sequence", "rollback_allowed", "db_migration", "signed_manifest", "state", "product_id"} <= version_columns
 
 
 def test_sqlite_database_has_required_unique_constraints() -> None:
@@ -100,6 +130,8 @@ def test_sqlite_database_has_required_unique_constraints() -> None:
     lease_uniques = {constraint["name"] for constraint in inspector.get_unique_constraints("leases")}
     activation_uniques = {constraint["name"] for constraint in inspector.get_unique_constraints("activation_codes")}
     version_uniques = {constraint["name"] for constraint in inspector.get_unique_constraints("versions")}
+    product_uniques = {constraint["name"] for constraint in inspector.get_unique_constraints("products")}
+    binding_uniques = {constraint["name"] for constraint in inspector.get_unique_constraints("customer_product_bindings")}
     request_nonce_pk = inspector.get_pk_constraint("request_nonces")
     instance_token_pk = inspector.get_pk_constraint("instance_tokens")
     admin_session_pk = inspector.get_pk_constraint("admin_sessions")
@@ -107,6 +139,9 @@ def test_sqlite_database_has_required_unique_constraints() -> None:
     assert "uk_leases_license_version" in lease_uniques
     assert "uk_activation_codes_code_hash" in activation_uniques
     assert "uk_versions_release_sequence" in version_uniques
+    assert "uk_versions_product_version_platform" in version_uniques
+    assert "uk_products_code" in product_uniques
+    assert "uk_customer_product_binding" in binding_uniques
     assert request_nonce_pk["constrained_columns"] == ["instance_id", "nonce"]
     assert instance_token_pk["constrained_columns"] == ["token_hash"]
     assert admin_session_pk["constrained_columns"] == ["session_hash"]

@@ -96,6 +96,8 @@ class CustomerCreateRequest(AdminSchema):
     """创建客户请求。"""
 
     name: str
+    customer_type: str = "end_customer"
+    parent_customer_id: str | None = None
     contact: str | None = None
     note: str | None = None
 
@@ -104,14 +106,33 @@ class CustomerUpdateRequest(AdminSchema):
     """编辑客户请求。"""
 
     name: str | None = None
+    customer_type: str | None = None
+    parent_customer_id: str | None = None
     contact: str | None = None
     note: str | None = None
+
+
+class ProductCreateRequest(AdminSchema):
+    """创建产品请求。"""
+
+    code: str
+    name: str
+    description: str | None = None
+
+
+class ProductUpdateRequest(AdminSchema):
+    """编辑产品请求。"""
+
+    code: str | None = None
+    name: str | None = None
+    description: str | None = None
 
 
 class InstanceCreateRequest(AdminSchema):
     """创建实例请求。"""
 
     customer_id: str
+    product_id: str | None = None
     name: str
     environment: str | None = None
     contact: str | None = None
@@ -122,6 +143,7 @@ class InstanceUpdateRequest(AdminSchema):
     """编辑实例请求。"""
 
     name: str | None = None
+    product_id: str | None = None
     environment: str | None = None
     contact: str | None = None
     note: str | None = None
@@ -131,6 +153,7 @@ class LicenseIssueRequest(AdminSchema):
     """在线签发 License 请求。"""
 
     customer_id: str
+    product_id: str | None = None
     instance_id: str
     edition: str
     expires_at: datetime
@@ -172,6 +195,7 @@ class RevokeLicenseRequest(AdminSchema):
 class VersionCreateRequest(AdminSchema):
     """创建版本请求。"""
 
+    product_id: str | None = None
     version: str
     platform: str
     min_upgradable_version: str

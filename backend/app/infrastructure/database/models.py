@@ -16,10 +16,34 @@ from typing import Any
 from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.domain.value_objects.business_scope import DEFAULT_PRODUCT_ID, CustomerType
 from app.infrastructure.database.base import Base
 
 
 logger = logging.getLogger(__name__)
+
+
+class Product(Base):
+    """产品主数据表。
+
+    一个 OPS 平台可以同时管理多个被授权产品。产品是实例、License 和版本发布
+    的隔离维度，避免不同产品之间误签发、误升级或台账串线。
+    """
+
+    __tablename__ = "products"
+    __table_args__ = (
+        UniqueConstraint("code", name="uk_products_code"),
+        Index("idx_products_status", "status"),
+        Index("idx_products_code", "code"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    code: Mapped[str] = mapped_column(String(60), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", server_default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class Customer(Base):
@@ -34,13 +58,44 @@ class Customer(Base):
     __table_args__ = (
         Index("idx_customers_status", "status"),
         Index("idx_customers_name", "name"),
+        Index("idx_customers_type", "customer_type"),
+        Index("idx_customers_parent", "parent_customer_id"),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    customer_type: Mapped[str] = mapped_column(String(20), nullable=False, default=CustomerType.END_CUSTOMER.value, server_default=CustomerType.END_CUSTOMER.value)
+    parent_customer_id: Mapped[str | None] = mapped_column(String(40), ForeignKey("customers.id"))
     contact: Mapped[str | None] = mapped_column(String(200))
     note: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", server_default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
+
+
+class CustomerProductBinding(Base):
+    """客户与产品授权关系表。
+
+    该表记录“哪个最终客户使用哪个产品、归属哪个渠道或销售”。实例和 License
+    会引用产品维度，License 额外保留绑定 ID，形成产品、最终客户、归属方与授权
+    文件之间的可追溯链路。
+    """
+
+    __tablename__ = "customer_product_bindings"
+    __table_args__ = (
+        UniqueConstraint("product_id", "end_customer_id", name="uk_customer_product_binding"),
+        Index("idx_customer_product_product", "product_id"),
+        Index("idx_customer_product_end_customer", "end_customer_id"),
+        Index("idx_customer_product_owner", "owner_customer_id"),
+        Index("idx_customer_product_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    product_id: Mapped[str] = mapped_column(String(40), ForeignKey("products.id"), nullable=False)
+    end_customer_id: Mapped[str] = mapped_column(String(40), ForeignKey("customers.id"), nullable=False)
+    owner_customer_id: Mapped[str | None] = mapped_column(String(40), ForeignKey("customers.id"))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", server_default="active")
+    note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
 
@@ -56,12 +111,14 @@ class Instance(Base):
     __tablename__ = "instances"
     __table_args__ = (
         Index("idx_instances_customer", "customer_id"),
+        Index("idx_instances_product", "product_id"),
         Index("idx_instances_status", "status"),
         Index("idx_instances_fingerprint", "machine_fingerprint_hash"),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     customer_id: Mapped[str] = mapped_column(String(40), ForeignKey("customers.id"), nullable=False)
+    product_id: Mapped[str] = mapped_column(String(40), ForeignKey("products.id"), nullable=False, default=DEFAULT_PRODUCT_ID, server_default=DEFAULT_PRODUCT_ID)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     environment: Mapped[str | None] = mapped_column(String(20))
     contact: Mapped[str | None] = mapped_column(String(200))
@@ -86,6 +143,9 @@ class License(Base):
     __tablename__ = "licenses"
     __table_args__ = (
         Index("idx_licenses_customer", "customer_id"),
+        Index("idx_licenses_product", "product_id"),
+        Index("idx_licenses_owner_customer", "owner_customer_id"),
+        Index("idx_licenses_customer_product_binding", "customer_product_binding_id"),
         Index("idx_licenses_instance", "instance_id"),
         Index("idx_licenses_state", "state"),
         Index("idx_licenses_expires", "expires_at"),
@@ -93,6 +153,9 @@ class License(Base):
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     customer_id: Mapped[str] = mapped_column(String(40), ForeignKey("customers.id"), nullable=False)
+    product_id: Mapped[str] = mapped_column(String(40), ForeignKey("products.id"), nullable=False, default=DEFAULT_PRODUCT_ID, server_default=DEFAULT_PRODUCT_ID)
+    owner_customer_id: Mapped[str | None] = mapped_column(String(40), ForeignKey("customers.id"))
+    customer_product_binding_id: Mapped[str | None] = mapped_column(String(40), ForeignKey("customer_product_bindings.id"))
     instance_id: Mapped[str] = mapped_column(String(40), ForeignKey("instances.id"), nullable=False)
     edition: Mapped[str] = mapped_column(String(20), nullable=False)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -151,12 +214,14 @@ class ActivationCode(Base):
     __table_args__ = (
         UniqueConstraint("code_hash", name="uk_activation_codes_code_hash"),
         Index("idx_activation_codes_customer", "customer_id"),
+        Index("idx_activation_codes_product", "product_id"),
         Index("idx_activation_codes_status", "status"),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     code_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     customer_id: Mapped[str] = mapped_column(String(40), ForeignKey("customers.id"), nullable=False)
+    product_id: Mapped[str] = mapped_column(String(40), ForeignKey("products.id"), nullable=False, default=DEFAULT_PRODUCT_ID, server_default=DEFAULT_PRODUCT_ID)
     instance_id: Mapped[str | None] = mapped_column(String(40), ForeignKey("instances.id"))
     edition: Mapped[str] = mapped_column(String(20), nullable=False)
     max_users: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -175,13 +240,15 @@ class Version(Base):
 
     __tablename__ = "versions"
     __table_args__ = (
-        UniqueConstraint("version", "platform", name="uk_versions_version_platform"),
+        UniqueConstraint("product_id", "version", "platform", name="uk_versions_product_version_platform"),
         UniqueConstraint("release_sequence", name="uk_versions_release_sequence"),
+        Index("idx_versions_product", "product_id"),
         Index("idx_versions_state", "state"),
         Index("idx_versions_channel", "channel"),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    product_id: Mapped[str] = mapped_column(String(40), ForeignKey("products.id"), nullable=False, default=DEFAULT_PRODUCT_ID, server_default=DEFAULT_PRODUCT_ID)
     version: Mapped[str] = mapped_column(String(40), nullable=False)
     channel: Mapped[str] = mapped_column(String(20), nullable=False, default="stable", server_default="stable")
     platform: Mapped[str] = mapped_column(String(20), nullable=False)

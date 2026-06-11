@@ -1,6 +1,6 @@
 import { HttpResponse, http } from 'msw'
 
-import { audits, customers, health, instances, licenses, versions } from '@/mocks/data/resources'
+import { audits, customers, health, instances, licenses, products, versions } from '@/mocks/data/resources'
 import type {
   AdminErrorResponse,
   AdminPage,
@@ -9,6 +9,7 @@ import type {
   CustomerDTO,
   InstanceDTO,
   LicenseDTO,
+  ProductDTO,
   VersionDTO,
 } from '@/shared/types/api'
 import { auditActions, type AuditAction, type AuditEntry } from '@/shared/types/audit'
@@ -22,6 +23,7 @@ const mockAdminBase = '*/admin/api/v1'
 const serverNow = health.serverTime
 
 let customerRows = [...customers]
+let productRows = [...products]
 let instanceRows = [...instances]
 let licenseRows = [...licenses]
 let versionRows = [...versions]
@@ -81,8 +83,15 @@ function page<TItem>(items: TItem[], pageNumber = 1, pageSize = 20): AdminPage<T
 /** 从请求 URL 中读取分页参数。 */
 function readPageParams(request: Request): { pageNumber: number; pageSize: number } {
   const url = new URL(request.url)
-  const pageNumber = Number(url.searchParams.get('page') ?? 1)
-  const pageSize = Number(url.searchParams.get('pageSize') ?? 20)
+  const limit = Number(url.searchParams.get('limit'))
+  const offset = Number(url.searchParams.get('offset'))
+  const pageSize = Number(url.searchParams.get('pageSize') ?? (Number.isFinite(limit) && limit > 0 ? limit : 20))
+  const pageNumber = Number(
+    url.searchParams.get('page') ??
+      (Number.isFinite(offset) && offset >= 0 && Number.isFinite(pageSize) && pageSize > 0
+        ? Math.floor(offset / pageSize) + 1
+        : 1),
+  )
   return {
     pageNumber: Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber : 1,
     pageSize: Number.isFinite(pageSize) && pageSize > 0 ? pageSize : 20,
@@ -146,11 +155,41 @@ function featuresByEdition(edition: Edition): FeatureFlag[] {
   return ['custom_prompt']
 }
 
+/** 根据 ID 查找产品主数据。 */
+function findProduct(productId?: string): ProductDTO {
+  return productRows.find((item) => item.id === productId) ?? productRows[0]
+}
+
+/** 根据最终客户的父级关系查找渠道或销售归属。 */
+function findOwnerCustomer(customer?: CustomerDTO): CustomerDTO | undefined {
+  return customer?.parentCustomerId ? customerRows.find((item) => item.id === customer.parentCustomerId) : undefined
+}
+
+/** 归一化客户父级展示名，避免编辑角色后列表仍显示旧归属。 */
+function normalizeCustomerParent<TCustomer extends Partial<CustomerDTO>>(customer: TCustomer): TCustomer {
+  if (customer.customerType !== 'end_customer') {
+    return { ...customer, parentCustomerId: undefined, parentCustomerName: undefined }
+  }
+  const parent = customer.parentCustomerId
+    ? customerRows.find((item) => item.id === customer.parentCustomerId)
+    : undefined
+  return { ...customer, parentCustomerName: parent?.name }
+}
+
 /** 生成客户记录，并按当前实例表实时计算实例数量。 */
 function toCustomerRecord(item: CustomerDTO): CustomerRecord {
+  const productIds = new Set(
+    instanceRows.filter((instance) => instance.customerId === item.id).map((instance) => instance.productId),
+  )
+  const parent = item.parentCustomerId
+    ? customerRows.find((customer) => customer.id === item.parentCustomerId)
+    : undefined
   return {
     ...item,
+    customerType: item.customerType ?? 'end_customer',
+    parentCustomerName: item.parentCustomerName ?? parent?.name,
     instanceCount: instanceRows.filter((instance) => instance.customerId === item.id).length,
+    productCount: item.productCount ?? productIds.size,
   }
 }
 
@@ -159,6 +198,7 @@ function findLicenseByInstance(instance: InstanceDTO): LicenseDTO | undefined {
   return licenseRows.find(
     (license) =>
       license.id === instance.license?.id ||
+      license.instanceId === instance.id ||
       (license.customerName === instance.customerName && license.instanceName === instance.name),
   )
 }
@@ -167,6 +207,7 @@ function findLicenseByInstance(instance: InstanceDTO): LicenseDTO | undefined {
 function findInstanceByLicense(license: LicenseDTO): InstanceDTO | undefined {
   return instanceRows.find(
     (instance) =>
+      instance.id === license.instanceId ||
       instance.license?.id === license.id ||
       (instance.customerName === license.customerName && instance.name === license.instanceName),
   )
@@ -197,10 +238,19 @@ function buildCredential(instance: InstanceDTO): InstanceRecord['credential'] {
 /** 将实例 DTO 转换为 P12 实例列表记录。 */
 function toInstanceRecord(item: InstanceDTO): InstanceRecord {
   const license = findLicenseByInstance(item)
+  const customer = customerRows.find((row) => row.id === item.customerId)
+  const owner = findOwnerCustomer(customer)
+  const product = findProduct(item.productId)
   return {
     id: item.id,
     customerId: item.customerId,
     customerName: item.customerName,
+    customerType: item.customerType ?? customer?.customerType,
+    ownerCustomerId: item.ownerCustomerId ?? owner?.id,
+    ownerCustomerName: item.ownerCustomerName ?? owner?.name,
+    productId: product.id,
+    productCode: product.code,
+    productName: product.name,
     name: item.name,
     environment: item.environment,
     contact: item.contact,
@@ -283,12 +333,22 @@ function toInstanceDetail(item: InstanceDTO): InstanceDetailData {
 /** 将 License DTO 转换为 P11/P13 LicenseRecord。 */
 function toLicenseRecord(item: LicenseDTO): LicenseRecord {
   const instance = findInstanceByLicense(item)
-  const customer = customerRows.find((row) => row.name === item.customerName)
+  const customer = customerRows.find((row) => row.id === item.customerId || row.name === item.customerName)
+  const owner = item.ownerCustomerId
+    ? customerRows.find((row) => row.id === item.ownerCustomerId)
+    : findOwnerCustomer(customer)
+  const product = findProduct(item.productId ?? instance?.productId)
   return {
     licenseId: item.id,
-    customerId: customer?.id ?? instance?.customerId ?? 'cust_unknown',
+    customerId: customer?.id ?? item.customerId ?? instance?.customerId ?? 'cust_unknown',
     customerName: item.customerName,
-    instanceId: instance?.id ?? 'inst_unknown',
+    ownerCustomerId: owner?.id,
+    ownerCustomerName: item.ownerCustomerName ?? owner?.name,
+    customerProductBindingId: item.customerProductBindingId,
+    productId: product.id,
+    productCode: product.code,
+    productName: product.name,
+    instanceId: item.instanceId ?? instance?.id ?? 'inst_unknown',
     instanceName: item.instanceName,
     edition: item.edition,
     issuedAt: item.id.startsWith('lic_2026') ? serverNow : '2026-06-11T02:20:00Z',
@@ -339,8 +399,12 @@ function defaultCompatRange(version: string): VersionCompatRange {
 
 /** 将 VersionDTO 转换为 P11/P13 VersionRecord。 */
 function toVersionRecord(item: VersionDTO): VersionRecord {
+  const product = findProduct(item.productId)
   return {
     versionId: item.id,
+    productId: product.id,
+    productCode: product.code,
+    productName: product.name,
     version: item.version,
     releaseSequence: item.releaseSequence,
     release_sequence: item.releaseSequence,
@@ -423,32 +487,100 @@ export const handlers = [
 
   http.post(`${mockAdminBase}/auth/change-password`, ({ request }) => adminOk(request, { changed: true })),
 
+  http.get(`${mockAdminBase}/products`, ({ request }) => {
+    const url = new URL(request.url)
+    const keyword = url.searchParams.get('keyword')?.trim()
+    const status = url.searchParams.get('status')
+    const { pageNumber, pageSize } = readPageParams(request)
+    const rows = productRows.filter(
+      (item) =>
+        (!keyword || item.name.includes(keyword) || item.code.includes(keyword)) && (!status || item.status === status),
+    )
+    return adminOk(request, page(rows, pageNumber, pageSize))
+  }),
+
+  http.post(`${mockAdminBase}/products`, async ({ request }) => {
+    const body = await readJsonBody<ProductDTO>(request)
+    const product: ProductDTO = {
+      id: `prod_${crypto.randomUUID().slice(0, 8)}`,
+      code: body.code ?? 'new-product',
+      name: body.name ?? '新产品',
+      description: body.description,
+      status: 'active',
+      createdAt: serverNow,
+      updatedAt: serverNow,
+    }
+    productRows = [product, ...productRows]
+    appendAudit('version.create', 'success', { paramsDigest: `创建产品 ${product.code}` })
+    return adminOk(request, product, 'created')
+  }),
+
+  http.patch(`${mockAdminBase}/products/:id`, async ({ params, request }) => {
+    const id = String(params.id)
+    const body = await readJsonBody<ProductDTO>(request)
+    productRows = productRows.map((item) => (item.id === id ? { ...item, ...body, updatedAt: serverNow } : item))
+    return adminOk(request, productRows.find((item) => item.id === id) ?? productRows[0])
+  }),
+
+  http.put(`${mockAdminBase}/products/:id`, async ({ params, request }) => {
+    const id = String(params.id)
+    const body = await readJsonBody<ProductDTO>(request)
+    productRows = productRows.map((item) => (item.id === id ? { ...item, ...body, updatedAt: serverNow } : item))
+    return adminOk(request, productRows.find((item) => item.id === id) ?? productRows[0])
+  }),
+
+  http.post(`${mockAdminBase}/products/:id/disable`, ({ params, request }) => {
+    const id = String(params.id)
+    productRows = productRows.map((item) =>
+      item.id === id ? { ...item, status: 'disabled', updatedAt: serverNow } : item,
+    )
+    return adminOk(request, productRows.find((item) => item.id === id) ?? productRows[0])
+  }),
+
+  http.post(`${mockAdminBase}/products/:id/enable`, ({ params, request }) => {
+    const id = String(params.id)
+    productRows = productRows.map((item) =>
+      item.id === id ? { ...item, status: 'active', updatedAt: serverNow } : item,
+    )
+    return adminOk(request, productRows.find((item) => item.id === id) ?? productRows[0])
+  }),
+
   http.get(`${mockAdminBase}/customers`, ({ request }) => {
     const url = new URL(request.url)
     const keyword = url.searchParams.get('keyword')?.trim()
     const status = url.searchParams.get('status')
+    const customerType = url.searchParams.get('customer_type') ?? url.searchParams.get('customerType')
+    const parentCustomerId = url.searchParams.get('parent_customer_id') ?? url.searchParams.get('parentCustomerId')
     const { pageNumber, pageSize } = readPageParams(request)
     const rows = customerRows
       .map(toCustomerRecord)
       .filter(
         (item) =>
-          (!keyword || item.name.includes(keyword) || item.contact?.includes(keyword)) &&
-          (!status || item.status === status),
+          (!keyword ||
+            item.name.includes(keyword) ||
+            item.contact?.includes(keyword) ||
+            item.parentCustomerName?.includes(keyword)) &&
+          (!status || item.status === status) &&
+          (!customerType || item.customerType === customerType) &&
+          (!parentCustomerId || item.parentCustomerId === parentCustomerId),
       )
     return adminOk(request, page(rows, pageNumber, pageSize))
   }),
 
   http.post(`${mockAdminBase}/customers`, async ({ request }) => {
     const body = await readJsonBody<CustomerDTO>(request)
-    const customer: CustomerDTO = {
+    const customer: CustomerDTO = normalizeCustomerParent({
       id: `cust_${crypto.randomUUID().slice(0, 8)}`,
       name: body.name ?? '新客户',
+      customerType: body.customerType ?? 'end_customer',
+      parentCustomerId: body.customerType === 'end_customer' ? body.parentCustomerId : undefined,
       contact: body.contact,
       note: body.note,
       status: 'active',
       instanceCount: 0,
+      productCount: 0,
       createdAt: serverNow,
-    }
+    })
     customerRows = [customer, ...customerRows]
     appendAudit('customer.create', 'success', {
       customer: { id: customer.id, name: customer.name },
@@ -460,14 +592,14 @@ export const handlers = [
   http.patch(`${mockAdminBase}/customers/:id`, async ({ params, request }) => {
     const id = String(params.id)
     const body = await readJsonBody<CustomerDTO>(request)
-    customerRows = customerRows.map((item) => (item.id === id ? { ...item, ...body } : item))
+    customerRows = customerRows.map((item) => (item.id === id ? normalizeCustomerParent({ ...item, ...body }) : item))
     return adminOk(request, toCustomerRecord(customerRows.find((item) => item.id === id) ?? customerRows[0]))
   }),
 
   http.put(`${mockAdminBase}/customers/:id`, async ({ params, request }) => {
     const id = String(params.id)
     const body = await readJsonBody<CustomerDTO>(request)
-    customerRows = customerRows.map((item) => (item.id === id ? { ...item, ...body } : item))
+    customerRows = customerRows.map((item) => (item.id === id ? normalizeCustomerParent({ ...item, ...body }) : item))
     return adminOk(request, toCustomerRecord(customerRows.find((item) => item.id === id) ?? customerRows[0]))
   }),
 
@@ -491,11 +623,17 @@ export const handlers = [
 
   http.get(`${mockAdminBase}/instances`, ({ request }) => {
     const url = new URL(request.url)
-    const customerId = url.searchParams.get('customerId')
+    const customerId = url.searchParams.get('customer_id') ?? url.searchParams.get('customerId')
+    const productId = url.searchParams.get('product_id') ?? url.searchParams.get('productId')
     const status = url.searchParams.get('status')
     const { pageNumber, pageSize } = readPageParams(request)
     const rows = instanceRows
-      .filter((item) => (!customerId || item.customerId === customerId) && (!status || item.status === status))
+      .filter(
+        (item) =>
+          (!customerId || item.customerId === customerId) &&
+          (!productId || item.productId === productId) &&
+          (!status || item.status === status),
+      )
       .map(toInstanceRecord)
     return adminOk(request, page(rows, pageNumber, pageSize))
   }),
@@ -503,10 +641,18 @@ export const handlers = [
   http.post(`${mockAdminBase}/instances`, async ({ request }) => {
     const body = await readJsonBody<InstanceDTO>(request)
     const customer = customerRows.find((item) => item.id === body.customerId)
+    const owner = findOwnerCustomer(customer)
+    const product = findProduct(body.productId)
     const instance: InstanceDTO = {
       id: `inst_${crypto.randomUUID().slice(0, 8)}`,
       customerId: body.customerId ?? 'cust_unknown',
       customerName: customer?.name ?? '未知客户',
+      customerType: customer?.customerType,
+      ownerCustomerId: owner?.id,
+      ownerCustomerName: owner?.name,
+      productId: product.id,
+      productCode: product.code,
+      productName: product.name,
       name: body.name ?? '新实例',
       environment: body.environment ?? 'prod',
       contact: body.contact,
@@ -609,8 +755,10 @@ export const handlers = [
   http.get(`${mockAdminBase}/licenses`, ({ request }) => {
     const url = new URL(request.url)
     const state = url.searchParams.get('state')
-    const customerId = url.searchParams.get('customerId')
-    const instanceId = url.searchParams.get('instanceId')
+    const customerId = url.searchParams.get('customer_id') ?? url.searchParams.get('customerId')
+    const productId = url.searchParams.get('product_id') ?? url.searchParams.get('productId')
+    const ownerCustomerId = url.searchParams.get('owner_customer_id') ?? url.searchParams.get('ownerCustomerId')
+    const instanceId = url.searchParams.get('instance_id') ?? url.searchParams.get('instanceId')
     const { pageNumber, pageSize } = readPageParams(request)
     const rows = licenseRows
       .map(toLicenseRecord)
@@ -618,6 +766,8 @@ export const handlers = [
         (item) =>
           (!state || item.state === state) &&
           (!customerId || item.customerId === customerId) &&
+          (!productId || item.productId === productId) &&
+          (!ownerCustomerId || item.ownerCustomerId === ownerCustomerId) &&
           (!instanceId || item.instanceId === instanceId),
       )
     return adminOk(request, page(rows, pageNumber, pageSize))
@@ -626,10 +776,21 @@ export const handlers = [
   http.post(`${mockAdminBase}/licenses/issue`, async ({ request }) => {
     const body = await readJsonBody<IssueLicenseForm>(request)
     const instance = instanceRows.find((item) => item.id === body.instanceId)
+    const customer = customerRows.find((item) => item.id === instance?.customerId)
+    const owner = findOwnerCustomer(customer)
+    const product = findProduct(body.productId ?? instance?.productId)
     const edition = body.edition ?? 'enterprise'
     const license: LicenseDTO = {
       id: `lic_2026_${crypto.randomUUID().slice(0, 8)}`,
+      customerId: instance?.customerId,
       customerName: instance?.customerName ?? '未知客户',
+      ownerCustomerId: owner?.id,
+      ownerCustomerName: owner?.name,
+      customerProductBindingId: instance ? `cpb_${instance.customerId}_${product.id}` : undefined,
+      productId: product.id,
+      productCode: product.code,
+      productName: product.name,
+      instanceId: instance?.id,
       instanceName: instance?.name ?? '未知实例',
       edition,
       state: 'valid',
@@ -662,9 +823,20 @@ export const handlers = [
   http.post(`${mockAdminBase}/licenses/offline-issue`, async ({ request }) => {
     const body = await readJsonBody<IssueLicenseForm>(request)
     const instance = instanceRows.find((item) => item.id === body.instanceId) ?? instanceRows[0]
+    const customer = customerRows.find((item) => item.id === instance.customerId)
+    const owner = findOwnerCustomer(customer)
+    const product = findProduct(instance.productId)
     const license: LicenseDTO = {
       id: `lic_offline_${crypto.randomUUID().slice(0, 8)}`,
+      customerId: instance.customerId,
       customerName: instance.customerName,
+      ownerCustomerId: owner?.id,
+      ownerCustomerName: owner?.name,
+      customerProductBindingId: `cpb_${instance.customerId}_${product.id}`,
+      productId: product.id,
+      productCode: product.code,
+      productName: product.name,
+      instanceId: instance.id,
       instanceName: instance.name,
       edition: body.edition ?? 'enterprise',
       state: 'valid',
@@ -706,14 +878,30 @@ export const handlers = [
   }),
 
   http.get(`${mockAdminBase}/versions`, ({ request }) => {
+    const url = new URL(request.url)
+    const productId = url.searchParams.get('product_id') ?? url.searchParams.get('productId')
+    const channel = url.searchParams.get('channel')
+    const state = url.searchParams.get('state')
     const { pageNumber, pageSize } = readPageParams(request)
-    return adminOk(request, page(versionRows.map(toVersionRecord), pageNumber, pageSize))
+    const rows = versionRows
+      .filter(
+        (item) =>
+          (!productId || item.productId === productId) &&
+          (!channel || item.channel === channel) &&
+          (!state || mapVersionState(item.state) === state),
+      )
+      .map(toVersionRecord)
+    return adminOk(request, page(rows, pageNumber, pageSize))
   }),
 
   http.post(`${mockAdminBase}/versions`, async ({ request }) => {
     const body = await readJsonBody<VersionRecord>(request)
+    const product = findProduct(body.productId)
     const version: VersionDTO = {
       id: `ver_${crypto.randomUUID().slice(0, 8)}`,
+      productId: product.id,
+      productCode: product.code,
+      productName: product.name,
       version: body.version ?? 'v2.3.0',
       platform: 'windows',
       channel: body.channel ?? 'stable',

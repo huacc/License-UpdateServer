@@ -30,6 +30,9 @@ export interface UpgradePackageMeta {
 /** 版本记录，对应 UI §6.4，并提供 snake_case 只读别名用于契约追溯。 */
 export interface VersionRecord {
   versionId: string
+  productId: string
+  productCode?: string
+  productName: string
   version: string
   releaseSequence: number
   release_sequence?: number
@@ -47,6 +50,7 @@ export interface VersionRecord {
 /** 升级包签名结果 DTO，对应 P11 要求的 dbMigration 字段。 */
 export interface PackageSignResultDTO {
   packageId: string
+  productId?: string
   fileSize: number
   checksum: {
     algorithm: 'SHA-256'

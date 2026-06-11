@@ -20,8 +20,10 @@ from dataclasses import dataclass
 from argon2 import PasswordHasher
 from sqlalchemy import select
 
+from app.domain.value_objects.business_scope import DEFAULT_PRODUCT_ID, CustomerType
 from app.infrastructure.database.models import Admin, Customer, Instance
 from app.infrastructure.database.session import AsyncSessionLocal
+from app.services.business_scope_service import BusinessScopeService
 
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,7 @@ async def ensure_demo_customer_and_instance() -> tuple[bool, bool]:
     logger.info("执行示例客户与实例种子检查，意图=提供后续联调最小台账数据")
     async with AsyncSessionLocal() as session:
         async with session.begin():
+            await BusinessScopeService(session).ensure_default_records()
             customer_created = False
             instance_created = False
 
@@ -81,6 +84,7 @@ async def ensure_demo_customer_and_instance() -> tuple[bool, bool]:
                     Customer(
                         id="cust_demo",
                         name="示例客户",
+                        customer_type=CustomerType.END_CUSTOMER.value,
                         contact="ops@example.local",
                         note="P1 种子脚本生成的示例客户",
                     )
@@ -94,6 +98,7 @@ async def ensure_demo_customer_and_instance() -> tuple[bool, bool]:
                     Instance(
                         id="inst_demo_prod",
                         customer_id="cust_demo",
+                        product_id=DEFAULT_PRODUCT_ID,
                         name="生产实例",
                         environment="prod",
                         contact="ops@example.local",

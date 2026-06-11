@@ -9,6 +9,7 @@ import { ApiClientError } from './client'
 import { customersApi } from './customers'
 import { getApiErrorMessage, uiErrorCodes } from './errorMap'
 import { licensesApi } from './licenses'
+import { productsApi } from './products'
 import { versionsApi } from './versions'
 
 describe('P11 API 客户端封装验收', () => {
@@ -20,6 +21,7 @@ describe('P11 API 客户端封装验收', () => {
 
   it('通过 MSW 完成登录、分页查询、机器码解析、升级包签名和下载响应解包', async () => {
     const session = await authApi.login({ password: 'ops_password', username: 'ops_admin' })
+    const products = await productsApi.list({ page: 1, pageSize: 20 })
     const customers = await customersApi.list({ page: 1, pageSize: 20 })
     const machineCode = await licensesApi.parseMachineCode({
       content: '{"instanceId":"inst_cmb_prod"}',
@@ -35,6 +37,7 @@ describe('P11 API 客户端封装验收', () => {
 
     expect(session.sessionToken).toMatch(/^mock_session_/)
     expect(useAuthStore.getState().sessionToken).toBe(session.sessionToken)
+    expect(products.items[0].id).toBe('prod_merqfin')
     expect(customers.items[0].id).toBe('cust_cmb')
     expect(machineCode.verdict).toBe('valid')
     expect(machineCode.fingerprintSchemaVersion).toBe('mc-fp-v1')

@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
   Button,
@@ -18,10 +18,16 @@ import { PackageCheck, Rocket, UploadCloud } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { versionsApi } from '@/shared/api'
+import { productsApi, versionsApi } from '@/shared/api'
 import { ManifestPanel, SignatureBadge } from '@/shared/components/professional'
 import { t } from '@/shared/i18n'
-import type { DbMigrationInfo, PackageSignResultDTO, ReleaseChannel, VersionRecord } from '@/shared/types'
+import type {
+  DbMigrationInfo,
+  PackageSignResultDTO,
+  ProductRecord,
+  ReleaseChannel,
+  VersionRecord,
+} from '@/shared/types'
 import { logInfo } from '@/shared/utils/logger'
 import './versions.css'
 
@@ -84,6 +90,7 @@ export function VersionPublishPage() {
   const [messageApi, messageContextHolder] = message.useMessage()
   const [currentStep, setCurrentStep] = useState(0)
   const [draft, setDraft] = useState<VersionDraftForm>(initialDraft)
+  const [selectedProductId, setSelectedProductId] = useState<string>()
   const [createdVersion, setCreatedVersion] = useState<VersionRecord>()
   const [packageResult, setPackageResult] = useState<PackageSignResultDTO>()
   const [publishedVersion, setPublishedVersion] = useState<VersionRecord>()
@@ -91,10 +98,17 @@ export function VersionPublishPage() {
   const migrationInfo = useMemo(() => buildMigrationInfo(draft), [draft])
   const manifestView = useMemo(() => buildManifestView(draft, packageResult), [draft, packageResult])
   const migrationBlocked = draft.dbMigrates && !draft.migrationIncluded
+  const productsQuery = useQuery({
+    queryKey: ['p13-version-publish', 'products'],
+    queryFn: () => productsApi.list({ pageSize: 100, status: 'active' }),
+  })
+  const products = useMemo(() => productsQuery.data?.items ?? [], [productsQuery.data?.items])
+  const selectedProduct = products.find((item) => item.id === selectedProductId) ?? products[0]
 
   const createMutation = useMutation({
     mutationFn: () =>
       versionsApi.create({
+        productId: selectedProduct?.id,
         version: draft.version,
         channel: draft.channel,
         compatRange: { min: draft.minVersion, max: draft.maxVersion },
@@ -111,7 +125,11 @@ export function VersionPublishPage() {
         },
       }),
     onSuccess: (version) => {
-      logInfo('version_create_success', { intent: '版本发布向导创建草稿版本', version: version.version })
+      logInfo('version_create_success', {
+        intent: '版本发布向导创建草稿版本',
+        productId: selectedProduct?.id,
+        version: version.version,
+      })
       setCreatedVersion(version)
       messageApi.success('版本草稿已创建')
     },
@@ -196,6 +214,22 @@ export function VersionPublishPage() {
             <Divider />
             {currentStep === 0 && (
               <Form layout="vertical">
+                <Form.Item label="产品" required>
+                  <Select
+                    loading={productsQuery.isLoading}
+                    options={products.map((item: ProductRecord) => ({
+                      label: `${item.name} / ${item.code}`,
+                      value: item.id,
+                    }))}
+                    value={selectedProduct?.id}
+                    onChange={(value) => {
+                      setSelectedProductId(value)
+                      setCreatedVersion(undefined)
+                      setPackageResult(undefined)
+                      setPublishedVersion(undefined)
+                    }}
+                  />
+                </Form.Item>
                 <Form.Item label="版本号" required>
                   <Input
                     value={draft.version}
@@ -331,6 +365,7 @@ export function VersionPublishPage() {
                   column={1}
                   items={[
                     { key: 'version', label: '版本号', children: draft.version },
+                    { key: 'product', label: '产品', children: selectedProduct?.name ?? '-' },
                     { key: 'channel', label: '发布通道', children: draft.channel },
                     { key: 'compat', label: '兼容范围', children: `${draft.minVersion} - ${draft.maxVersion}` },
                     {
@@ -396,6 +431,11 @@ export function VersionPublishPage() {
               releaseSequence={manifestView.releaseSequence}
               requiresEntitlement={draft.requiresEntitlement}
               compatRange={{ min: draft.minVersion, max: draft.maxVersion }}
+            />
+            <Descriptions
+              column={1}
+              items={[{ key: 'product', label: '产品', children: selectedProduct?.name ?? '-' }]}
+              size="small"
             />
             <div className="version-result-actions">
               {publishedVersion && (

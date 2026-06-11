@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.admin_v1.schemas import InstanceCreateRequest, InstanceUpdateRequest
 from app.api.middleware.request_context import get_request_id_from_request
 from app.dependencies import current_admin
-from app.infrastructure.database.models import Instance
+from app.infrastructure.database.models import Customer, Instance, Product
 from app.infrastructure.database.session import get_db
 from app.services.admin_auth_service import AdminPrincipal
 from app.services.api_auth_service import ApiAuthService
@@ -47,13 +47,23 @@ def admin_response(request: Request, data: Any = None, message: str = "") -> dic
     return {"success": True, "data": data, "message": message, "requestId": get_request_id_from_request(request)}
 
 
-def instance_body(instance: Instance) -> dict[str, Any]:
+async def instance_body(instance: Instance, db: AsyncSession) -> dict[str, Any]:
     """转换实例 ORM 为管理面 camelCase 响应。"""
 
     logger.info("转换实例响应体，意图=输出 UI 约定字段")
+    customer = await db.get(Customer, instance.customer_id)
+    product = await db.get(Product, instance.product_id)
+    owner = await db.get(Customer, customer.parent_customer_id) if customer is not None and customer.parent_customer_id else None
     return {
         "id": instance.id,
         "customerId": instance.customer_id,
+        "customerName": customer.name if customer is not None else instance.customer_id,
+        "customerType": customer.customer_type if customer is not None else None,
+        "ownerCustomerId": owner.id if owner is not None else None,
+        "ownerCustomerName": owner.name if owner is not None else None,
+        "productId": instance.product_id,
+        "productCode": product.code if product is not None else instance.product_id,
+        "productName": product.name if product is not None else instance.product_id,
         "name": instance.name,
         "environment": instance.environment,
         "contact": instance.contact,
@@ -67,11 +77,11 @@ def instance_body(instance: Instance) -> dict[str, Any]:
     }
 
 
-async def instance_detail_body(instance: Instance, *, credential_status: str | None = None) -> dict[str, Any]:
+async def instance_detail_body(instance: Instance, db: AsyncSession, *, credential_status: str | None = None) -> dict[str, Any]:
     """转换实例详情响应，补齐前端需要的凭据摘要结构。"""
 
     logger.info("转换实例详情响应体，意图=为 P15 真实联调补齐凭据只读摘要")
-    data = instance_body(instance)
+    data = await instance_body(instance, db)
     data["fingerprintHash"] = instance.machine_fingerprint_hash
     data["fingerprintSchemaVersion"] = "1"
     data["credential"] = {"status": credential_status or "missing"}
@@ -84,6 +94,7 @@ async def list_instances(
     db: Annotated[AsyncSession, Depends(get_db)],
     principal: Annotated[AdminPrincipal, Depends(current_admin)],
     customer_id: str | None = None,
+    product_id: str | None = None,
     environment: str | None = None,
     status: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
@@ -92,10 +103,14 @@ async def list_instances(
     """实例列表。"""
 
     logger.info("调用实例列表 API，意图=分页筛选部署实例", extra={"username": principal.username})
-    items = await InstanceService(db).list(InstanceQuery(customer_id=customer_id, environment=environment, status=status, limit=limit, offset=offset))
+    items = await InstanceService(db).list(
+        InstanceQuery(customer_id=customer_id, product_id=product_id, environment=environment, status=status, limit=limit, offset=offset)
+    )
     count_statement = select(func.count()).select_from(Instance)
     if customer_id is not None:
         count_statement = count_statement.where(Instance.customer_id == customer_id)
+    if product_id is not None:
+        count_statement = count_statement.where(Instance.product_id == product_id)
     if environment is not None:
         count_statement = count_statement.where(Instance.environment == environment)
     if status is not None:
@@ -103,7 +118,7 @@ async def list_instances(
     total = int(await db.scalar(count_statement) or 0)
     return admin_response(
         request,
-        {"items": [await instance_detail_body(item) for item in items], "total": total, "page": offset // limit + 1, "pageSize": limit},
+        {"items": [await instance_detail_body(item, db) for item in items], "total": total, "page": offset // limit + 1, "pageSize": limit},
     )
 
 
@@ -120,6 +135,7 @@ async def create_instance(
     instance = await InstanceService(db).create(
         CreateInstanceCommand(
             customer_id=payload.customer_id,
+            product_id=payload.product_id,
             name=payload.name,
             environment=payload.environment,
             contact=payload.contact,
@@ -128,7 +144,7 @@ async def create_instance(
         context=context_from_request(request, principal),
     )
     await db.commit()
-    return admin_response(request, await instance_detail_body(instance), "实例已创建")
+    return admin_response(request, await instance_detail_body(instance, db), "实例已创建")
 
 
 @router.get("/{instance_id}")
@@ -142,7 +158,7 @@ async def get_instance(
 
     logger.info("调用实例详情 API，意图=读取单个部署实例", extra={"username": principal.username})
     instance = await InstanceService(db).get(instance_id)
-    return admin_response(request, await instance_detail_body(instance))
+    return admin_response(request, await instance_detail_body(instance, db))
 
 
 @router.put("/{instance_id}")
@@ -158,11 +174,11 @@ async def update_instance(
 
     instance = await InstanceService(db).update(
         instance_id,
-        UpdateInstanceCommand(name=payload.name, environment=payload.environment, contact=payload.contact, note=payload.note),
+        UpdateInstanceCommand(name=payload.name, product_id=payload.product_id, environment=payload.environment, contact=payload.contact, note=payload.note),
         context=context_from_request(request, principal),
     )
     await db.commit()
-    return admin_response(request, await instance_detail_body(instance), "实例已更新")
+    return admin_response(request, await instance_detail_body(instance, db), "实例已更新")
 
 
 @router.post("/{instance_id}/disable")
@@ -176,7 +192,7 @@ async def disable_instance(
 
     instance = await InstanceService(db).disable(instance_id, context=context_from_request(request, principal))
     await db.commit()
-    return admin_response(request, await instance_detail_body(instance), "实例已停用")
+    return admin_response(request, await instance_detail_body(instance, db), "实例已停用")
 
 
 @router.post("/{instance_id}/enable")
@@ -190,7 +206,7 @@ async def enable_instance(
 
     instance = await InstanceService(db).enable(instance_id, context=context_from_request(request, principal))
     await db.commit()
-    return admin_response(request, await instance_detail_body(instance), "实例已启用")
+    return admin_response(request, await instance_detail_body(instance, db), "实例已启用")
 
 
 @router.post("/{instance_id}/credentials/revoke")
@@ -213,7 +229,7 @@ async def revoke_instance_credentials(
         instance_id=instance.id,
     )
     await db.commit()
-    data = await instance_detail_body(instance, credential_status="revoked")
+    data = await instance_detail_body(instance, db, credential_status="revoked")
     data["revokedTokenCount"] = revoked_count
     return admin_response(request, data, "实例凭据已吊销")
 
@@ -236,7 +252,7 @@ async def reset_instance_activation_quota(
         instance_id=instance.id,
     )
     await db.commit()
-    return admin_response(request, await instance_detail_body(instance, credential_status="missing"), "实例激活配额已重置")
+    return admin_response(request, await instance_detail_body(instance, db, credential_status="missing"), "实例激活配额已重置")
 
 
 def main() -> None:

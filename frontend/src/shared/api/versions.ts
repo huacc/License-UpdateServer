@@ -9,12 +9,14 @@ import { normalizePackageSignResult, normalizePage, normalizeVersion, toBackendP
 export interface VersionQuery {
   page?: number
   pageSize?: number
+  productId?: string
   channel?: VersionRecord['channel']
   state?: VersionRecord['state']
 }
 
 /** 创建版本请求体。 */
 export interface CreateVersionPayload {
+  productId?: string
   version: string
   channel: VersionRecord['channel']
   compatRange: VersionRecord['compatRange']
@@ -45,6 +47,7 @@ export interface UploadPackagePayload {
 /** 将 UI 版本草稿转换为后端真实创建 DTO。 */
 function toBackendCreateVersion(payload: CreateVersionPayload) {
   return {
+    productId: payload.productId,
     version: payload.version,
     platform: 'windows',
     minUpgradableVersion: payload.compatRange.min,
@@ -62,10 +65,15 @@ export const versionsApi = {
   /** 查询版本分页列表。 */
   async list(params?: VersionQuery): Promise<AdminPage<VersionRecord>> {
     logInfo('versions_api_list', { intent: '查询版本分页列表' })
+    const backendParams = toBackendPageParams(params)
+    if (params?.productId) {
+      backendParams.product_id = params.productId
+      delete backendParams.productId
+    }
     const page = await adminRequest<AdminPage<VersionRecord>>({
       url: '/versions',
       method: 'GET',
-      params: toBackendPageParams(params),
+      params: backendParams,
     })
     return normalizePage(page, normalizeVersion)
   },

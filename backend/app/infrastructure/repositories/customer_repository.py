@@ -24,6 +24,8 @@ class CustomerRepository(BaseRepository[Customer]):
         *,
         keyword: str | None = None,
         status: str | None = None,
+        customer_type: str | None = None,
+        parent_customer_id: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> Sequence[Customer]:
@@ -31,13 +33,24 @@ class CustomerRepository(BaseRepository[Customer]):
 
         logger.info(
             "检索客户列表，意图=为管理面客户台账提供分页过滤",
-            extra={"keyword": keyword, "status": status, "limit": limit, "offset": offset},
+            extra={
+                "keyword": keyword,
+                "status": status,
+                "customer_type": customer_type,
+                "parent_customer_id": parent_customer_id,
+                "limit": limit,
+                "offset": offset,
+            },
         )
         statement = select(Customer)
         if keyword:
-            statement = statement.where(Customer.name.contains(keyword))
+            statement = statement.where(Customer.name.contains(keyword) | Customer.contact.contains(keyword))
         if status:
             statement = statement.where(Customer.status == status)
+        if customer_type:
+            statement = statement.where(Customer.customer_type == customer_type)
+        if parent_customer_id:
+            statement = statement.where(Customer.parent_customer_id == parent_customer_id)
         statement = statement.order_by(Customer.created_at.desc()).limit(limit).offset(offset)
         result = await self.session.execute(statement)
         return result.scalars().all()

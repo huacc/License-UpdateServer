@@ -6,6 +6,7 @@ export { getApiErrorMessage, apiErrorMessages, uiErrorCodes } from './errorMap'
 export { healthApi } from './health'
 export { instancesApi } from './instances'
 export { licensesApi } from './licenses'
+export { productsApi } from './products'
 export { versionsApi } from './versions'
 export { ADMIN_API_BASE } from '@/shared/constants'
 
@@ -14,4 +15,5 @@ export type { ChangePasswordRequest, CurrentAdmin, LoginRequest, LoginSession } 
 export type { CustomerQuery, CreateCustomerPayload, UpdateCustomerPayload } from './customers'
 export type { InstanceQuery, CreateInstancePayload, UpdateInstancePayload } from './instances'
 export type { LicenseQuery, RevokeLicensePayload } from './licenses'
+export type { ProductQuery, CreateProductPayload, UpdateProductPayload } from './products'
 export type { UploadPackagePayload, VersionQuery, CreateVersionPayload } from './versions'

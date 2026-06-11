@@ -20,6 +20,7 @@ from app.core.exceptions import ContractPayloadInvalidError, ResourceNotFoundErr
 from app.domain.rules.license_state_rules import LicenseStateInput, compute_license_state
 from app.domain.value_objects.degradation_policy import DegradationMode, DegradationPolicy
 from app.domain.value_objects.edition import Edition, parse_edition
+from app.domain.value_objects.business_scope import DEFAULT_PRODUCT_ID
 from app.domain.value_objects.license_state import LicenseState
 from app.infrastructure.database.models import License
 from app.infrastructure.repositories.customer_repository import CustomerRepository
@@ -29,6 +30,7 @@ from app.modules.machinecode.parser import MachineCode
 from app.modules.security.signing import SigningService, create_signing_service
 from app.services.api_auth_service import ApiAuthService
 from app.services.audit_service import AuditAction, AuditContext, AuditService
+from app.services.business_scope_service import BusinessScopeService
 from app.services.instance_service import InstanceService
 from app.services.lease_service import LeaseService
 from app.services.machine_code_service import MachineCodeService
@@ -47,6 +49,7 @@ class IssueLicenseCommand:
     expires_at: datetime
     max_users: int
     features: list[str]
+    product_id: str | None = DEFAULT_PRODUCT_ID
     machine_fingerprint_hash: str | None = None
     fingerprint_schema_version: str = "1"
     factor_hashes: dict[str, str] | None = None
@@ -110,6 +113,11 @@ class LicenseObjectInput:
     license_id: str
     customer_id: str
     customer_name: str
+    product_id: str
+    product_code: str
+    product_name: str
+    owner_customer_id: str | None
+    customer_product_binding_id: str | None
     instance_id: str
     edition: Edition
     issued_at: datetime
@@ -207,6 +215,7 @@ class LicenseService:
         self.instance_token_repository = InstanceTokenRepository(session)
         self.api_auth_service = ApiAuthService(session)
         self.machine_code_service = MachineCodeService()
+        self.scope_service = BusinessScopeService(session)
         self.signing_service = signing_service or create_signing_service()
 
     async def issue(self, command: IssueLicenseCommand, *, context: AuditContext | None = None) -> LicenseIssueResult:
@@ -235,6 +244,17 @@ class LicenseService:
                 failure_reason=ResourceNotFoundError.default_definition.error_code,
             )
             raise ResourceNotFoundError(message="客户不存在")
+        requested_product_id = command.product_id or instance.product_id
+        if requested_product_id != instance.product_id:
+            await self.audit_service.record_failure(
+                AuditAction.LICENSE_ISSUE,
+                context=ctx,
+                customer_id=command.customer_id,
+                instance_id=command.instance_id,
+                failure_reason=ContractPayloadInvalidError.default_definition.error_code,
+            )
+            raise ContractPayloadInvalidError(message="签发产品必须与实例绑定产品一致")
+        scope = await self.scope_service.ensure_customer_product_binding(instance.product_id, customer.id)
 
         machine_fingerprint_hash = command.machine_fingerprint_hash or instance.machine_fingerprint_hash
         if machine_fingerprint_hash is None:
@@ -259,6 +279,11 @@ class LicenseService:
                 license_id=f"lic_{uuid4().hex[:24]}",
                 customer_id=customer.id,
                 customer_name=customer.name,
+                product_id=scope.product.id,
+                product_code=scope.product.code,
+                product_name=scope.product.name,
+                owner_customer_id=scope.owner_customer.id if scope.owner_customer is not None else None,
+                customer_product_binding_id=scope.binding.id,
                 instance_id=instance.id,
                 edition=edition,
                 issued_at=utc_now(),
@@ -303,6 +328,15 @@ class LicenseService:
                 failure_reason=ContractPayloadInvalidError.default_definition.error_code,
             )
             raise ContractPayloadInvalidError(message="授权码客户与实例客户不一致")
+        if activation_code.product_id != instance.product_id:
+            await self.audit_service.record_failure(
+                AuditAction.LICENSE_ACTIVATE,
+                context=ctx,
+                customer_id=activation_code.customer_id,
+                instance_id=command.instance_id,
+                failure_reason=ContractPayloadInvalidError.default_definition.error_code,
+            )
+            raise ContractPayloadInvalidError(message="授权码产品与实例产品不一致")
         await self.instance_service.assert_fingerprint(
             command.instance_id,
             command.machine_fingerprint_hash,
@@ -318,6 +352,7 @@ class LicenseService:
         customer = await self.customer_repository.get(consumed_code.customer_id)
         if customer is None:
             raise ResourceNotFoundError(message="客户不存在")
+        scope = await self.scope_service.ensure_customer_product_binding(instance.product_id, customer.id)
 
         issued_at = utc_now()
         policy = DegradationPolicy.online_default()
@@ -326,6 +361,11 @@ class LicenseService:
                 license_id=f"lic_{uuid4().hex[:24]}",
                 customer_id=customer.id,
                 customer_name=customer.name,
+                product_id=scope.product.id,
+                product_code=scope.product.code,
+                product_name=scope.product.name,
+                owner_customer_id=scope.owner_customer.id if scope.owner_customer is not None else None,
+                customer_product_binding_id=scope.binding.id,
                 instance_id=command.instance_id,
                 edition=parse_edition(consumed_code.edition),
                 issued_at=issued_at,
@@ -390,6 +430,7 @@ class LicenseService:
                 failure_reason=ResourceNotFoundError.default_definition.error_code,
             )
             raise ResourceNotFoundError(message="客户不存在")
+        scope = await self.scope_service.ensure_customer_product_binding(instance.product_id, customer.id)
 
         policy = _normalize_policy(command.degradation_policy, fallback_mode=DegradationMode.OFFLINE)
         return await self._persist_signed_license(
@@ -397,6 +438,11 @@ class LicenseService:
                 license_id=f"lic_{uuid4().hex[:24]}",
                 customer_id=customer.id,
                 customer_name=customer.name,
+                product_id=scope.product.id,
+                product_code=scope.product.code,
+                product_name=scope.product.name,
+                owner_customer_id=scope.owner_customer.id if scope.owner_customer is not None else None,
+                customer_product_binding_id=scope.binding.id,
                 instance_id=instance.id,
                 edition=edition,
                 issued_at=utc_now(),
@@ -465,6 +511,9 @@ class LicenseService:
             "license_id": value.license_id,
             "customer_id": value.customer_id,
             "customer_name": value.customer_name,
+            "product_id": value.product_id,
+            "product_code": value.product_code,
+            "product_name": value.product_name,
             "instance_id": value.instance_id,
             "edition": value.edition.value,
             "issued_at": isoformat_utc(value.issued_at),
@@ -515,6 +564,9 @@ class LicenseService:
             License(
                 id=value.license_id,
                 customer_id=value.customer_id,
+                product_id=value.product_id,
+                owner_customer_id=value.owner_customer_id,
+                customer_product_binding_id=value.customer_product_binding_id,
                 instance_id=value.instance_id,
                 edition=value.edition.value,
                 issued_at=value.issued_at,

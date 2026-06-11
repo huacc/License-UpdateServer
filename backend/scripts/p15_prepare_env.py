@@ -34,10 +34,12 @@ os.environ.setdefault("STORAGE_LICENSES_DIR", "storage/p15/licenses")
 os.environ.setdefault("ENVIRONMENT", "p15")
 
 from app.infrastructure.database.base import Base  # noqa: E402
+from app.domain.value_objects.business_scope import DEFAULT_PRODUCT_ID, CustomerType  # noqa: E402
 from app.infrastructure.database.models import ActivationCode, Admin, Customer, Instance  # noqa: E402
 from app.infrastructure.database.session import AsyncSessionLocal, engine  # noqa: E402
 from app.modules.security.admin_auth import hash_admin_password  # noqa: E402
 from app.modules.security.api_auth import credential_hash  # noqa: E402
+from app.services.business_scope_service import BusinessScopeService  # noqa: E402
 from app.settings import settings  # noqa: E402
 
 
@@ -89,11 +91,13 @@ async def seed_data() -> dict[str, Any]:
     now = datetime.now(UTC)
     async with AsyncSessionLocal() as session:
         async with session.begin():
+            await BusinessScopeService(session).ensure_default_records()
             session.add(Admin(username=ADMIN_USERNAME, password_hash=hash_admin_password(ADMIN_PASSWORD)))
             session.add(
                 Customer(
                     id="cust_p15_seed",
                     name="P15种子客户",
+                    customer_type=CustomerType.END_CUSTOMER.value,
                     contact="p15-ops@example.com",
                     note="P15真实联调种子客户",
                     status="active",
@@ -103,6 +107,7 @@ async def seed_data() -> dict[str, Any]:
                 Instance(
                     id="inst_p15_seed",
                     customer_id="cust_p15_seed",
+                    product_id=DEFAULT_PRODUCT_ID,
                     name="P15种子实例",
                     environment="prod",
                     contact="p15-ops@example.com",
@@ -117,6 +122,7 @@ async def seed_data() -> dict[str, Any]:
                 Instance(
                     id="inst_p15_offline",
                     customer_id="cust_p15_seed",
+                    product_id=DEFAULT_PRODUCT_ID,
                     name="P15离线实例",
                     environment="dr",
                     contact="p15-ops@example.com",
@@ -135,6 +141,7 @@ async def seed_data() -> dict[str, Any]:
                         id=code_id,
                         code_hash=credential_hash(plaintext),
                         customer_id="cust_p15_seed",
+                        product_id=DEFAULT_PRODUCT_ID,
                         instance_id="inst_p15_seed",
                         edition="enterprise",
                         max_users=50,

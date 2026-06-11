@@ -10,12 +10,14 @@ export interface InstanceQuery {
   page?: number
   pageSize?: number
   customerId?: string
+  productId?: string
   status?: InstanceRecord['status']
 }
 
 /** 创建实例请求体。 */
 export interface CreateInstancePayload {
   customerId: string
+  productId?: string
   name: string
   environment: InstanceRecord['environment']
   contact?: string
@@ -23,7 +25,9 @@ export interface CreateInstancePayload {
 }
 
 /** 更新实例请求体。 */
-export type UpdateInstancePayload = Partial<Pick<InstanceRecord, 'name' | 'environment' | 'contact' | 'note'>>
+export type UpdateInstancePayload = Partial<
+  Pick<InstanceRecord, 'name' | 'productId' | 'environment' | 'contact' | 'note'>
+>
 
 /** 实例管理 API。 */
 export const instancesApi = {
@@ -34,6 +38,10 @@ export const instancesApi = {
     if (params?.customerId) {
       backendParams.customer_id = params.customerId
       delete backendParams.customerId
+    }
+    if (params?.productId) {
+      backendParams.product_id = params.productId
+      delete backendParams.productId
     }
     const page = await adminRequest<AdminPage<InstanceRecord>>({
       url: '/instances',

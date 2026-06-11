@@ -1,5 +1,5 @@
 import type { AdminPage } from '@/shared/types/api'
-import type { CustomerRecord, CustomerStatus } from '@/shared/types/customer'
+import type { CustomerRecord, CustomerStatus, CustomerType } from '@/shared/types/customer'
 import { logInfo } from '@/shared/utils/logger'
 
 import { adminRequest } from './client'
@@ -11,23 +11,37 @@ export interface CustomerQuery {
   pageSize?: number
   keyword?: string
   status?: CustomerStatus
+  customerType?: CustomerType
+  parentCustomerId?: string
 }
 
 /** 创建客户请求体。 */
-export type CreateCustomerPayload = Pick<CustomerRecord, 'name'> & Partial<Pick<CustomerRecord, 'contact' | 'note'>>
+export type CreateCustomerPayload = Pick<CustomerRecord, 'name'> &
+  Partial<Pick<CustomerRecord, 'customerType' | 'parentCustomerId' | 'contact' | 'note'>>
 
 /** 更新客户请求体。 */
-export type UpdateCustomerPayload = Partial<Pick<CustomerRecord, 'name' | 'contact' | 'note'>>
+export type UpdateCustomerPayload = Partial<
+  Pick<CustomerRecord, 'name' | 'customerType' | 'parentCustomerId' | 'contact' | 'note'>
+>
 
 /** 客户管理 API。 */
 export const customersApi = {
   /** 查询客户分页列表。 */
   async list(params?: CustomerQuery): Promise<AdminPage<CustomerRecord>> {
     logInfo('customers_api_list', { intent: '查询客户分页列表' })
+    const backendParams = toBackendPageParams(params)
+    if (params?.customerType) {
+      backendParams.customer_type = params.customerType
+      delete backendParams.customerType
+    }
+    if (params?.parentCustomerId) {
+      backendParams.parent_customer_id = params.parentCustomerId
+      delete backendParams.parentCustomerId
+    }
     const page = await adminRequest<AdminPage<CustomerRecord>>({
       url: '/customers',
       method: 'GET',
-      params: toBackendPageParams(params),
+      params: backendParams,
     })
     return normalizePage(page, normalizeCustomer)
   },

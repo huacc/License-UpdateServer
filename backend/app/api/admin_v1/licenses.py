@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.admin_v1.schemas import LicenseIssueRequest, MachineCodeParseRequest, OfflineIssueRequest, RevokeLicenseRequest
 from app.api.middleware.request_context import get_request_id_from_request
 from app.dependencies import current_admin
-from app.infrastructure.database.models import License
+from app.infrastructure.database.models import Customer, Instance, License, Product
 from app.infrastructure.database.session import get_db
 from app.services.admin_auth_service import AdminPrincipal
 from app.services.audit_service import AuditContext
@@ -47,15 +47,28 @@ def admin_response(request: Request, data: Any = None, message: str = "") -> dic
     return {"success": True, "data": data, "message": message, "requestId": get_request_id_from_request(request)}
 
 
-def license_body(license_row: License, service: LicenseService | None = None) -> dict[str, Any]:
+async def license_body(license_row: License, db: AsyncSession, service: LicenseService | None = None) -> dict[str, Any]:
     """转换 License ORM 为管理面 camelCase 响应。"""
 
     logger.info("转换 License 响应体，意图=输出 UI 约定字段")
     state = service.compute_state(license_row, datetime.now(UTC)).value if service is not None else license_row.state
+    customer = await db.get(Customer, license_row.customer_id)
+    instance = await db.get(Instance, license_row.instance_id)
+    product = await db.get(Product, license_row.product_id)
+    owner = await db.get(Customer, license_row.owner_customer_id) if license_row.owner_customer_id else None
     return {
         "id": license_row.id,
+        "licenseId": license_row.id,
         "customerId": license_row.customer_id,
+        "customerName": customer.name if customer is not None else license_row.customer_id,
+        "ownerCustomerId": license_row.owner_customer_id,
+        "ownerCustomerName": owner.name if owner is not None else None,
+        "customerProductBindingId": license_row.customer_product_binding_id,
+        "productId": license_row.product_id,
+        "productCode": product.code if product is not None else license_row.product_id,
+        "productName": product.name if product is not None else license_row.product_id,
         "instanceId": license_row.instance_id,
+        "instanceName": instance.name if instance is not None else license_row.instance_id,
         "edition": license_row.edition,
         "issuedAt": isoformat_utc(license_row.issued_at),
         "expiresAt": isoformat_utc(license_row.expires_at),
@@ -80,6 +93,8 @@ async def list_licenses(
     db: Annotated[AsyncSession, Depends(get_db)],
     principal: Annotated[AdminPrincipal, Depends(current_admin)],
     customer_id: str | None = None,
+    product_id: str | None = None,
+    owner_customer_id: str | None = None,
     instance_id: str | None = None,
     state: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
@@ -91,6 +106,10 @@ async def list_licenses(
     statement = select(License)
     if customer_id is not None:
         statement = statement.where(License.customer_id == customer_id)
+    if product_id is not None:
+        statement = statement.where(License.product_id == product_id)
+    if owner_customer_id is not None:
+        statement = statement.where(License.owner_customer_id == owner_customer_id)
     if instance_id is not None:
         statement = statement.where(License.instance_id == instance_id)
     if state is not None:
@@ -99,7 +118,7 @@ async def list_licenses(
     rows = (await db.scalars(statement.order_by(License.created_at.desc()).limit(limit).offset(offset))).all()
     total = int(await db.scalar(count_statement) or 0)
     service = LicenseService(db)
-    return admin_response(request, {"items": [license_body(row, service) for row in rows], "total": total, "page": offset // limit + 1, "pageSize": limit})
+    return admin_response(request, {"items": [await license_body(row, db, service) for row in rows], "total": total, "page": offset // limit + 1, "pageSize": limit})
 
 
 @router.get("/{license_id}")
@@ -118,7 +137,7 @@ async def get_license(
         from app.core.exceptions import ResourceNotFoundError
 
         raise ResourceNotFoundError(message="License 不存在")
-    return admin_response(request, license_body(license_row, service))
+    return admin_response(request, await license_body(license_row, db, service))
 
 
 @router.post("/issue")
@@ -134,6 +153,7 @@ async def issue_license(
     result = await service.issue(
         IssueLicenseCommand(
             customer_id=payload.customer_id,
+            product_id=payload.product_id,
             instance_id=payload.instance_id,
             edition=payload.edition,
             expires_at=payload.expires_at,
@@ -150,7 +170,7 @@ async def issue_license(
         context=context_from_request(request, principal),
     )
     await db.commit()
-    return admin_response(request, {"license": license_body(result.license, service), "signedPayload": result.signed_payload}, "License 已签发")
+    return admin_response(request, {"license": await license_body(result.license, db, service), "signedPayload": result.signed_payload}, "License 已签发")
 
 
 @router.post("/machine-code/parse")
@@ -189,7 +209,7 @@ async def offline_issue_license(
         context=context_from_request(request, principal),
     )
     await db.commit()
-    return admin_response(request, {"license": license_body(result.license, service), "signedPayload": result.signed_payload}, "离线 License 已签发")
+    return admin_response(request, {"license": await license_body(result.license, db, service), "signedPayload": result.signed_payload}, "离线 License 已签发")
 
 
 @router.post("/{license_id}/revoke")
@@ -205,7 +225,7 @@ async def revoke_license(
     service = LicenseService(db)
     result = await service.revoke(license_id, payload.reason, context=context_from_request(request, principal))
     await db.commit()
-    return admin_response(request, {"license": license_body(result.license, service), "revokedTokenCount": result.revoked_token_count}, "License 已吊销")
+    return admin_response(request, {"license": await license_body(result.license, db, service), "revokedTokenCount": result.revoked_token_count}, "License 已吊销")
 
 
 @router.get("/{license_id}/download")

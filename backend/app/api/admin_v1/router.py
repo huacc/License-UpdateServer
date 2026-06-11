@@ -6,7 +6,7 @@ import logging
 
 from fastapi import APIRouter
 
-from app.api.admin_v1 import audits, auth, customers, health, instances, licenses, versions
+from app.api.admin_v1 import audits, auth, customers, health, instances, licenses, products, versions
 
 
 logger = logging.getLogger(__name__)
@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin/api/v1", tags=["admin_v1"])
 router.include_router(health.router)
 router.include_router(auth.router)
+router.include_router(products.router)
 router.include_router(customers.router)
 router.include_router(instances.router)
 router.include_router(licenses.router)

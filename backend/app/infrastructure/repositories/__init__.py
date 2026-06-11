@@ -13,6 +13,7 @@ from app.infrastructure.repositories.instance_repository import InstanceReposito
 from app.infrastructure.repositories.instance_token_repository import InstanceTokenRepository
 from app.infrastructure.repositories.lease_repository import LeaseRepository
 from app.infrastructure.repositories.license_repository import LicenseRepository
+from app.infrastructure.repositories.product_repository import CustomerProductBindingRepository, ProductRepository
 from app.infrastructure.repositories.request_nonce_repository import RequestNonceRepository
 from app.infrastructure.repositories.version_repository import VersionRepository
 
@@ -29,6 +30,8 @@ __all__ = [
     "InstanceTokenRepository",
     "LeaseRepository",
     "LicenseRepository",
+    "ProductRepository",
+    "CustomerProductBindingRepository",
     "RequestNonceRepository",
     "VersionRepository",
 ]

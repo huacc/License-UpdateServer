@@ -25,6 +25,7 @@ backend/storage/
 *.sqlite
 *.sqlite3
 backend/*.db
+backend/ops.db.before_business_scope_*
 
 # Logs and temporary files
 *.log

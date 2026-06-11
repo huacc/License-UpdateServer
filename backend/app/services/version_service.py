@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ContractPayloadInvalidError, ResourceNotFoundError, VersionArchivedConflictError, VersionIncompatibleError
+from app.domain.value_objects.business_scope import DEFAULT_PRODUCT_ID
 from app.domain.value_objects.version_no import VersionNo
 from app.infrastructure.database.models import Version
 from app.infrastructure.repositories.version_repository import VersionRepository
@@ -26,6 +27,7 @@ from app.modules.package.checksum import package_contains_migrations, sha256_pat
 from app.modules.package.storage import PackageStorage
 from app.modules.security.signing import SigningService, create_signing_service
 from app.services.audit_service import AuditAction, AuditContext, AuditService
+from app.services.business_scope_service import BusinessScopeService
 from app.settings import Settings, settings
 
 
@@ -41,6 +43,7 @@ class CreateVersionCommand:
     platform: str
     min_upgradable_version: str
     max_upgradable_version: str
+    product_id: str | None = DEFAULT_PRODUCT_ID
     channel: str = "stable"
     release_notes: str | None = None
     requires_feature: str | None = None
@@ -115,6 +118,7 @@ class VersionService:
         self.session = session
         self.repository = VersionRepository(session)
         self.audit_service = AuditService(session)
+        self.scope_service = BusinessScopeService(session)
         self.signing_service = signing_service or create_signing_service(settings_obj)
         self.settings = settings_obj
         self.storage = storage or PackageStorage(settings_obj)
@@ -123,6 +127,7 @@ class VersionService:
         """创建 draft 版本记录并分配单调 release_sequence。"""
 
         logger.info("创建版本记录，意图=生成 draft 并预留全局单调 release_sequence", extra={"version": command.version})
+        await self.scope_service.get_active_product(command.product_id)
         VersionNo.parse(command.version)
         if VersionNo.parse(command.min_upgradable_version) > VersionNo.parse(command.max_upgradable_version):
             raise ContractPayloadInvalidError(message="min_upgradable_version 不能大于 max_upgradable_version")
@@ -151,6 +156,7 @@ class VersionService:
             now = utc_now()
             version_row = Version(
                 id=f"ver_{uuid4().hex[:24]}",
+                product_id=command.product_id or DEFAULT_PRODUCT_ID,
                 version=command.version,
                 channel=command.channel,
                 platform=command.platform,
@@ -271,6 +277,7 @@ class VersionService:
         released_at = version_row.uploaded_at or utc_now()
         return {
             "contract_version": "v1",
+            "product_id": version_row.product_id,
             "package_id": version_row.id,
             "version": version_row.version,
             "released_at": isoformat_utc(released_at),

@@ -6,6 +6,7 @@ import {
   HeartPulse,
   KeyRound,
   LayoutDashboard,
+  Package,
   PackageOpen,
   Settings,
   ShieldCheck,
@@ -41,6 +42,7 @@ export interface RouteMeta {
 /** OPS 单管理员后台的信息架构，追溯 UI 设计文档 3.1。 */
 export const navItems: OpsMenuItem[] = [
   { key: 'overview', label: '运营总览', icon: <LayoutDashboard size={20} />, path: '/overview' },
+  { key: 'products', label: '产品管理', icon: <Package size={20} />, path: '/products' },
   {
     key: 'customers',
     label: '客户实例',
@@ -102,6 +104,14 @@ export const routeMetas: RouteMeta[] = [
     description: '维护客户与部署实例台账，支撑 License 签发与升级资格判断',
     breadcrumbs: [{ label: 'OPS 控制台', path: '/overview' }, { label: '客户实例' }],
     actions: [{ label: '创建客户', path: '/customers?action=create', primary: true }],
+  },
+  {
+    path: '/products',
+    navKey: 'products',
+    title: '产品管理',
+    description: '维护产品主数据，作为客户实例、License 签发与版本发布的隔离维度',
+    breadcrumbs: [{ label: 'OPS 控制台', path: '/overview' }, { label: '产品管理' }],
+    actions: [{ label: '创建产品', path: '/products?action=create', primary: true }],
   },
   {
     path: '/instances/:instanceId',

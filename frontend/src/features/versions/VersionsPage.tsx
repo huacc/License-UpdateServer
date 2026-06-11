@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Space, Table, Tabs, Tag, Typography, message } from 'antd'
+import { Button, Select, Space, Table, Tabs, Tag, Typography, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { Archive, FileCheck2, RefreshCw } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 
-import { versionsApi } from '@/shared/api'
+import { productsApi, versionsApi } from '@/shared/api'
 import { DangerConfirmDialog, ManifestPanel } from '@/shared/components/professional'
 import { StatusBadge, type VersionBadgeState } from '@/shared/components/StatusBadge/StatusBadge'
 import type { VersionRecord, VersionState } from '@/shared/types'
@@ -55,15 +55,21 @@ function buildVersionSummary(rows: VersionRecord[]) {
 /** 版本发布列表与下架护栏页面，追溯 UI §4.6 与执行计划 P13.3。 */
 export function VersionsPage() {
   const location = useLocation()
+  const [searchParams] = useSearchParams()
   const creating = location.pathname.includes('/versions/create')
   const queryClient = useQueryClient()
   const [messageApi, messageContextHolder] = message.useMessage()
   const [activeTab, setActiveTab] = useState<VersionTabKey>('all')
+  const [productId, setProductId] = useState<string | undefined>(searchParams.get('productId') ?? undefined)
   const [unpublishTarget, setUnpublishTarget] = useState<UnpublishTarget | null>(null)
 
   const versionsQuery = useQuery({
-    queryKey: ['p13-versions'],
-    queryFn: () => versionsApi.list({ pageSize: 200 }),
+    queryKey: ['p13-versions', productId],
+    queryFn: () => versionsApi.list({ productId, pageSize: 200 }),
+  })
+  const productsQuery = useQuery({
+    queryKey: ['p13-versions', 'products'],
+    queryFn: () => productsApi.list({ pageSize: 100 }),
   })
 
   const versions = useMemo(() => versionsQuery.data?.items ?? [], [versionsQuery.data?.items])
@@ -89,6 +95,12 @@ export function VersionsPage() {
       dataIndex: 'version',
       width: 120,
       render: (value: string) => <span className="identifier-text">{value}</span>,
+    },
+    {
+      title: '产品',
+      dataIndex: 'productName',
+      width: 120,
+      render: (value: string, row) => <Tag color="blue">{value || row.productId}</Tag>,
     },
     {
       title: '发布日期',
@@ -184,6 +196,20 @@ export function VersionsPage() {
         </Space>
       </div>
       <div className="ops-panel-body">
+        <div className="version-filter-row">
+          <Select
+            allowClear
+            aria-label="版本产品筛选"
+            loading={productsQuery.isLoading}
+            options={(productsQuery.data?.items ?? []).map((item) => ({
+              label: `${item.name} / ${item.code}`,
+              value: item.id,
+            }))}
+            placeholder="产品"
+            value={productId}
+            onChange={setProductId}
+          />
+        </div>
         <Tabs
           activeKey={activeTab}
           items={versionTabs.map((item) => ({ key: item.key, label: `${item.label} ${summary[item.key]}` }))}

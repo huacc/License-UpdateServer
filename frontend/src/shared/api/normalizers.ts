@@ -7,6 +7,7 @@ import type {
   LicenseRecord,
   MachineCodeParseDTO,
 } from '@/shared/types/license'
+import type { ProductRecord } from '@/shared/types/product'
 import type { PackageSignResultDTO, VersionRecord } from '@/shared/types/version'
 
 /** 后端分页查询参数，P15 真实后端使用 limit/offset，前端页面仍保留 page/pageSize。 */
@@ -45,11 +46,28 @@ export function normalizeCustomer(item: Partial<CustomerRecord>): CustomerRecord
   return {
     id: item.id ?? '',
     name: item.name ?? '',
+    customerType: item.customerType ?? 'end_customer',
+    parentCustomerId: item.parentCustomerId,
+    parentCustomerName: item.parentCustomerName,
     contact: item.contact,
     note: item.note,
     status: item.status ?? 'active',
     instanceCount: item.instanceCount ?? 0,
+    productCount: item.productCount ?? 0,
     createdAt: item.createdAt ?? '',
+  }
+}
+
+/** 把任意后端产品 DTO 归一为前端产品记录。 */
+export function normalizeProduct(item: Partial<ProductRecord>): ProductRecord {
+  return {
+    id: item.id ?? '',
+    code: item.code ?? '',
+    name: item.name ?? item.code ?? '',
+    description: item.description,
+    status: item.status ?? 'active',
+    createdAt: item.createdAt ?? '',
+    updatedAt: item.updatedAt,
   }
 }
 
@@ -60,6 +78,12 @@ export function normalizeInstance(item: Partial<InstanceRecord> & { machineFinge
     id: item.id ?? '',
     customerId: item.customerId ?? '',
     customerName: item.customerName ?? item.customerId ?? '',
+    customerType: item.customerType,
+    ownerCustomerId: item.ownerCustomerId,
+    ownerCustomerName: item.ownerCustomerName,
+    productId: item.productId ?? 'prod_merqfin',
+    productCode: item.productCode,
+    productName: item.productName ?? item.productId ?? 'MerqFin',
     name: item.name ?? '',
     environment: item.environment ?? 'prod',
     contact: item.contact,
@@ -126,6 +150,12 @@ export function normalizeLicense(value: unknown): LicenseRecord {
     licenseId: item.licenseId ?? item.id ?? '',
     customerId: item.customerId ?? '',
     customerName: item.customerName ?? item.customerId ?? '',
+    ownerCustomerId: item.ownerCustomerId,
+    ownerCustomerName: item.ownerCustomerName,
+    customerProductBindingId: item.customerProductBindingId,
+    productId: item.productId ?? 'prod_merqfin',
+    productCode: item.productCode,
+    productName: item.productName ?? item.productId ?? 'MerqFin',
     instanceId: item.instanceId ?? '',
     instanceName: item.instanceName ?? item.instanceId ?? '',
     edition: item.edition ?? 'enterprise',
@@ -190,6 +220,9 @@ export function normalizeVersion(value: unknown): VersionRecord {
   const compatRange = (item.compatRange ?? {}) as Partial<VersionRecord['compatRange']>
   return {
     versionId: id,
+    productId: String(item.productId ?? 'prod_merqfin'),
+    productCode: typeof item.productCode === 'string' ? item.productCode : undefined,
+    productName: String(item.productName ?? item.productId ?? 'MerqFin'),
     version: String(item.version ?? ''),
     releaseSequence,
     release_sequence: releaseSequence,

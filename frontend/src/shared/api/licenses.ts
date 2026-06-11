@@ -23,6 +23,8 @@ export interface LicenseQuery {
   page?: number
   pageSize?: number
   customerId?: string
+  productId?: string
+  ownerCustomerId?: string
   instanceId?: string
   state?: LicenseRecord['state']
 }
@@ -51,6 +53,7 @@ function toBackendDegradationPolicy(payload: IssueLicenseForm) {
 function toBackendIssuePayload(payload: IssueLicenseForm) {
   return {
     customerId: payload.customerId,
+    productId: payload.productId,
     instanceId: payload.instanceId,
     edition: payload.edition,
     expiresAt: `${payload.validUntil}T23:59:59Z`,
@@ -85,6 +88,14 @@ export const licensesApi = {
     if (params?.customerId) {
       backendParams.customer_id = params.customerId
       delete backendParams.customerId
+    }
+    if (params?.productId) {
+      backendParams.product_id = params.productId
+      delete backendParams.productId
+    }
+    if (params?.ownerCustomerId) {
+      backendParams.owner_customer_id = params.ownerCustomerId
+      delete backendParams.ownerCustomerId
     }
     if (params?.instanceId) {
       backendParams.instance_id = params.instanceId

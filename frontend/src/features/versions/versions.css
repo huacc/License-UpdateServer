@@ -50,6 +50,13 @@
   max-width: 300px;
 }
 
+.version-filter-row {
+  display: grid;
+  grid-template-columns: 220px;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-md);
+}
+
 .version-package-cell .manifest-panel {
   padding: var(--spacing-sm);
   border-radius: var(--radius-md);
@@ -60,6 +67,10 @@
 }
 
 @media (max-width: 900px) {
+  .version-filter-row {
+    grid-template-columns: 1fr;
+  }
+
   .version-package-cell {
     max-width: none;
   }

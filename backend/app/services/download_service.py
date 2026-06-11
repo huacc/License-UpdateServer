@@ -147,7 +147,11 @@ class DownloadService:
         )
         await self.api_auth_service.assert_fresh(command.instance_id, command.nonce, command.request_time, context=context)
         license_row = await self.license_repository.get(credential.license_id)
-        version_row = await self.version_repository.get_by_version(command.version, platform=command.platform)
+        version_row = await self.version_repository.get_by_version(
+            command.version,
+            platform=command.platform,
+            product_id=license_row.product_id if license_row is not None else None,
+        )
         if not self._authorized(license_row, version_row, command.license_status_digest):
             await self.audit_service.record_security_failure(
                 AuditAction.UPDATE_DOWNLOAD_GRANT,
@@ -239,6 +243,8 @@ class DownloadService:
         if license_row is None or version_row is None:
             return False
         if version_row.state != "published" or not version_row.file_path:
+            return False
+        if version_row.product_id != license_row.product_id:
             return False
         if license_status_digest not in {"valid", "expiring_soon"}:
             return False

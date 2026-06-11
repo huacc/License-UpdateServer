@@ -1,0 +1,21 @@
+.products-page {
+  min-width: 0;
+}
+
+.product-filter-row {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) 160px;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-md);
+}
+
+.product-name-cell {
+  display: grid;
+  gap: 4px;
+}
+
+@media (max-width: 767px) {
+  .product-filter-row {
+    grid-template-columns: 1fr;
+  }
+}

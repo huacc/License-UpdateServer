@@ -25,10 +25,12 @@ from app.core.exceptions import (
     MachineFingerprintMismatchError,
     ResourceNotFoundError,
 )
+from app.domain.value_objects.business_scope import DEFAULT_PRODUCT_ID, CustomerType
 from app.infrastructure.database.models import Instance
 from app.infrastructure.repositories.customer_repository import CustomerRepository
 from app.infrastructure.repositories.instance_repository import InstanceRepository
 from app.services.audit_service import AuditAction, AuditContext, AuditService
+from app.services.business_scope_service import BusinessScopeService
 
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,7 @@ class CreateInstanceCommand:
 
     customer_id: str
     name: str
+    product_id: str | None = DEFAULT_PRODUCT_ID
     environment: str | None = None
     contact: str | None = None
     note: str | None = None
@@ -52,6 +55,7 @@ class UpdateInstanceCommand:
     """编辑部署实例命令。"""
 
     name: str | None = None
+    product_id: str | None = None
     environment: str | None = None
     contact: str | None = None
     note: str | None = None
@@ -62,6 +66,7 @@ class InstanceQuery:
     """实例列表过滤条件。"""
 
     customer_id: str | None = None
+    product_id: str | None = None
     environment: str | None = None
     status: str | None = None
     limit: int = 100
@@ -117,6 +122,7 @@ class InstanceService:
         self.repository = InstanceRepository(session)
         self.customer_repository = CustomerRepository(session)
         self.audit_service = AuditService(session)
+        self.scope_service = BusinessScopeService(session)
 
     async def create(self, command: CreateInstanceCommand, *, context: AuditContext | None = None) -> Instance:
         """创建部署实例并绑定客户。"""
@@ -141,10 +147,20 @@ class InstanceService:
                 failure_reason=DisabledResourceConflictError.default_definition.error_code,
             )
             raise DisabledResourceConflictError(message="客户已停用，不能创建新实例")
+        if customer.customer_type != CustomerType.END_CUSTOMER.value:
+            await self.audit_service.record_failure(
+                AuditAction.INSTANCE_CREATE,
+                context=ctx,
+                customer_id=command.customer_id,
+                failure_reason=ContractPayloadInvalidError.default_definition.error_code,
+            )
+            raise ContractPayloadInvalidError(message="只有最终客户可以创建部署实例")
+        scope = await self.scope_service.ensure_customer_product_binding(command.product_id, customer.id)
 
         instance = Instance(
             id=f"inst_{uuid4().hex[:24]}",
             customer_id=command.customer_id,
+            product_id=scope.product.id,
             name=command.name,
             environment=command.environment,
             contact=command.contact,
@@ -186,6 +202,9 @@ class InstanceService:
             raise ResourceNotFoundError(message="实例不存在")
 
         values: dict[str, object] = {"updated_at": utc_now()}
+        if command.product_id is not None:
+            scope = await self.scope_service.ensure_customer_product_binding(command.product_id, instance.customer_id)
+            values["product_id"] = scope.product.id
         if command.name is not None:
             values["name"] = command.name
         if command.environment is not None:
@@ -403,6 +422,7 @@ class InstanceService:
         actual_query = query or InstanceQuery()
         return await self.repository.search(
             customer_id=actual_query.customer_id,
+            product_id=actual_query.product_id,
             environment=actual_query.environment,
             status=actual_query.status,
             limit=actual_query.limit,

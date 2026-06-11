@@ -70,7 +70,7 @@
 
 .license-filter-row {
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) 180px 160px;
+  grid-template-columns: minmax(260px, 1fr) 180px 180px 180px 160px;
   gap: var(--spacing-sm);
   margin-bottom: var(--spacing-md);
 }

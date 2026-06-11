@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from app.core.exceptions import ContractPayloadInvalidError, ResourceNotFoundError
 from app.domain.rules.degradation_rules import DegradationInput, evaluate_degradation
 from app.domain.rules.license_state_rules import LicenseStateInput, compute_license_state
+from app.domain.value_objects.business_scope import DEFAULT_PRODUCT_ID
 from app.domain.value_objects.degradation_policy import DegradationLevel, DegradationMode, DegradationPolicy, degradation_policy_fields
 from app.domain.value_objects.license_state import LicenseState, license_state_values
 from app.domain.value_objects.version_no import VersionNo
@@ -284,6 +285,8 @@ async def test_license_service_online_offline_issue_revoke_and_signature_roundtr
                 online_license_state = online_result.license.state
                 online_license_key_id = online_result.license.key_id
                 online_payload_factor_hashes = online_result.signed_payload["factor_hashes"]
+                online_payload_product_id = online_result.signed_payload["product_id"]
+                online_license_product_id = online_result.license.product_id
                 revoke_result = await service.revoke(online_result.license.id, "P6吊销测试", context=request_context("revoke"))
                 download_payload = await service.get_download_payload(offline_result.license.id)
                 state_after_revoke = service.compute_state(revoke_result.license, utc_now())
@@ -306,6 +309,8 @@ async def test_license_service_online_offline_issue_revoke_and_signature_roundtr
                 assert online_license_state == "valid"
                 assert online_license_key_id == "p6-test-key"
                 assert online_payload_factor_hashes == {"cpu": "9f86d081884c7d65"}
+                assert online_payload_product_id == DEFAULT_PRODUCT_ID
+                assert online_license_product_id == DEFAULT_PRODUCT_ID
                 assert offline_lease_required is False
                 assert offline_policy_mode == "offline"
                 assert offline_payload_factor_hashes == machine_payload["factor_hashes"]

@@ -8,6 +8,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   customersApi,
   instancesApi,
+  productsApi,
   type CreateCustomerPayload,
   type CreateInstancePayload,
   type UpdateCustomerPayload,
@@ -15,19 +16,22 @@ import {
 } from '@/shared/api'
 import { DangerConfirmDialog, LicenseStatusBadge } from '@/shared/components/professional'
 import type { AdminPage } from '@/shared/types/api'
-import type { CustomerRecord, InstanceRecord } from '@/shared/types'
+import type { CustomerRecord, CustomerType, InstanceRecord, ProductRecord } from '@/shared/types'
 import { testOnlyModalMotionProps } from '@/shared/utils/modalMotion'
 import { formatRelativeTime, isHeartbeatStale } from '@/shared/utils/time'
 import './customers.css'
 
 interface CustomerFormValues {
   name: string
+  customerType: CustomerType
+  parentCustomerId?: string
   contact?: string
   note?: string
 }
 
 interface InstanceFormValues {
   name: string
+  productId: string
   environment: InstanceRecord['environment']
   contact?: string
   note?: string
@@ -41,6 +45,12 @@ const environmentText: Record<InstanceRecord['environment'], string> = {
   staging: '预发',
   internal: '内部',
   dr: '灾备',
+}
+
+const customerTypeText: Record<CustomerType, string> = {
+  end_customer: '最终客户',
+  channel: '渠道',
+  sales: '销售',
 }
 
 /** 客户与实例台账页，追溯 UI 设计文档 4.2。 */
@@ -63,9 +73,21 @@ export function CustomersPage() {
     queryKey: ['customers-page', 'customers'],
     queryFn: () => customersApi.list({ pageSize: 100 }),
   })
+  const productsQuery = useQuery({
+    queryKey: ['customers-page', 'products'],
+    queryFn: () => productsApi.list({ pageSize: 100, status: 'active' }),
+  })
 
   const customerItems = customersQuery.data?.items
   const customers = useMemo(() => customerItems ?? [], [customerItems])
+  const ownerCustomers = useMemo(
+    () =>
+      customers.filter(
+        (item) => item.status === 'active' && (item.customerType === 'channel' || item.customerType === 'sales'),
+      ),
+    [customers],
+  )
+  const products = useMemo(() => productsQuery.data?.items ?? [], [productsQuery.data?.items])
   const selectedCustomer = useMemo(
     () => customers.find((item) => item.id === selectedCustomerId) ?? customers[0],
     [customers, selectedCustomerId],
@@ -102,6 +124,7 @@ export function CustomersPage() {
       customerForm.setFieldsValue(activeCustomerModal.customer)
     } else {
       customerForm.resetFields()
+      customerForm.setFieldsValue({ customerType: 'end_customer' })
     }
   }, [activeCustomerModal, customerForm])
 
@@ -114,17 +137,23 @@ export function CustomersPage() {
       instanceForm.setFieldsValue(instanceModal.instance)
     } else {
       instanceForm.resetFields()
-      instanceForm.setFieldsValue({ environment: 'prod' })
+      instanceForm.setFieldsValue({ environment: 'prod', productId: products[0]?.id })
     }
-  }, [instanceForm, instanceModal])
+  }, [instanceForm, instanceModal, products])
 
   const visibleCustomers = customers.filter(
-    (item) => !customerKeyword || item.name.includes(customerKeyword) || item.contact?.includes(customerKeyword),
+    (item) =>
+      !customerKeyword ||
+      item.name.includes(customerKeyword) ||
+      item.parentCustomerName?.includes(customerKeyword) ||
+      item.contact?.includes(customerKeyword),
   )
   const visibleInstances = selectedInstances.filter(
     (item) =>
       !instanceKeyword ||
       item.name.includes(instanceKeyword) ||
+      item.productName.includes(instanceKeyword) ||
+      item.ownerCustomerName?.includes(instanceKeyword) ||
       item.currentVersion?.includes(instanceKeyword) ||
       item.license?.licenseId.includes(instanceKeyword),
   )
@@ -235,6 +264,18 @@ export function CustomersPage() {
       ),
     },
     {
+      title: '产品',
+      dataIndex: 'productName',
+      width: 120,
+      render: (value: string, row) => <Tag color="blue">{value || row.productId}</Tag>,
+    },
+    {
+      title: '归属',
+      dataIndex: 'ownerCustomerName',
+      width: 120,
+      render: (value?: string) => value ?? '直销',
+    },
+    {
       title: '环境',
       dataIndex: 'environment',
       render: (value: InstanceRecord['environment']) => <Tag>{environmentText[value]}</Tag>,
@@ -336,10 +377,11 @@ export function CustomersPage() {
                 onClick={() => setSelectedCustomerId(item.id)}
               >
                 <List.Item.Meta
-                  description={`${item.instanceCount} 个实例 / ${item.contact ?? '未登记联系人'}`}
+                  description={`${customerTypeText[item.customerType]} / ${item.parentCustomerName ?? '直销'} / ${item.productCount} 个产品 / ${item.instanceCount} 个实例`}
                   title={
                     <span>
                       {item.name}
+                      <Tag>{customerTypeText[item.customerType]}</Tag>
                       {item.status === 'disabled' && <Tag color="red">已停用</Tag>}
                     </span>
                   }
@@ -354,7 +396,12 @@ export function CustomersPage() {
         <div className="ops-panel-header">
           <div>
             <strong>{selectedCustomer?.name ?? '未选择客户'}</strong>
-            <Typography.Text type="secondary"> {selectedCustomer?.contact}</Typography.Text>
+            <Typography.Text type="secondary">
+              {' '}
+              {selectedCustomer
+                ? `${customerTypeText[selectedCustomer.customerType]} / ${selectedCustomer.parentCustomerName ?? '直销'}`
+                : ''}
+            </Typography.Text>
           </div>
           <Space>
             <Button icon={<RefreshCw size={16} />} size="small" onClick={() => void instancesQuery.refetch()} />
@@ -379,7 +426,11 @@ export function CustomersPage() {
               icon={<Plus size={16} />}
               size="small"
               type="primary"
-              disabled={!selectedCustomer || selectedCustomer.status === 'disabled'}
+              disabled={
+                !selectedCustomer ||
+                selectedCustomer.status === 'disabled' ||
+                selectedCustomer.customerType !== 'end_customer'
+              }
               onClick={() => setInstanceModal({ mode: 'create' })}
             >
               创建实例
@@ -435,6 +486,38 @@ export function CustomersPage() {
           <Form.Item label="客户名称" name="name" rules={[{ required: true, message: '请输入客户名称' }]}>
             <Input />
           </Form.Item>
+          <Form.Item label="客户角色" name="customerType" rules={[{ required: true, message: '请选择客户角色' }]}>
+            <Select
+              options={[
+                { label: '最终客户', value: 'end_customer' },
+                { label: '渠道', value: 'channel' },
+                { label: '销售', value: 'sales' },
+              ]}
+              onChange={(value) => {
+                if (value !== 'end_customer') {
+                  customerForm.setFieldValue('parentCustomerId', undefined)
+                }
+              }}
+            />
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(prev, next) => prev.customerType !== next.customerType}>
+            {({ getFieldValue }) =>
+              getFieldValue('customerType') === 'end_customer' ? (
+                <Form.Item label="归属渠道/销售" name="parentCustomerId">
+                  <Select
+                    allowClear
+                    options={ownerCustomers
+                      .filter((item) => item.id !== activeCustomerModal?.customer?.id)
+                      .map((item) => ({
+                        label: `${item.name} / ${customerTypeText[item.customerType]}`,
+                        value: item.id,
+                      }))}
+                    placeholder="未选择时按直销处理"
+                  />
+                </Form.Item>
+              ) : null
+            }
+          </Form.Item>
           <Form.Item label="联系人" name="contact">
             <Input />
           </Form.Item>
@@ -458,6 +541,15 @@ export function CustomersPage() {
         <Form<InstanceFormValues> form={instanceForm} layout="vertical" onFinish={handleInstanceFinish}>
           <Form.Item label="实例名称" name="name" rules={[{ required: true, message: '请输入实例名称' }]}>
             <Input />
+          </Form.Item>
+          <Form.Item label="产品" name="productId" rules={[{ required: true, message: '请选择产品' }]}>
+            <Select
+              loading={productsQuery.isLoading}
+              options={products.map((item: ProductRecord) => ({
+                label: `${item.name} / ${item.code}`,
+                value: item.id,
+              }))}
+            />
           </Form.Item>
           <Form.Item label="运行环境" name="environment" rules={[{ required: true, message: '请选择运行环境' }]}>
             <Select

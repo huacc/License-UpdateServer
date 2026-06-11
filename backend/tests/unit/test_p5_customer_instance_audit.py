@@ -13,6 +13,7 @@ from app.core.exceptions import (
     InstanceDisabledOrLicenseRevokedError,
     ResourceNotFoundError,
 )
+from app.domain.value_objects.business_scope import CustomerType
 from app.infrastructure.database.session import AsyncSessionLocal
 from app.infrastructure.repositories.audit_repository import AuditRepository
 from app.infrastructure.repositories.instance_repository import InstanceRepository
@@ -26,6 +27,7 @@ from app.services.audit_service import (
 )
 from app.services.customer_service import CreateCustomerCommand, CustomerQuery, CustomerService, UpdateCustomerCommand
 from app.services.instance_service import CreateInstanceCommand, InstanceQuery, InstanceService, UpdateInstanceCommand
+from app.services.product_service import CreateProductCommand, ProductService
 
 
 def unique_suffix() -> str:
@@ -182,6 +184,72 @@ async def test_customer_service_crud_disable_guard_and_multiple_instances() -> N
             assert guard_error.value.error_code == "LIC-1003"
             assert {"customer.create", "customer.update", "customer.disable"} <= audit_actions
             assert ("license.lease_renew", "failure") in guard_failures
+        finally:
+            await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_customer_role_product_scope_and_instance_product_binding() -> None:
+    """验证最终客户、渠道/销售和产品绑定形成可追溯业务归属链。"""
+
+    suffix = unique_suffix()
+    async with AsyncSessionLocal() as session:
+        try:
+            customer_service = CustomerService(session)
+            instance_service = InstanceService(session)
+            product_service = ProductService(session)
+
+            channel = await customer_service.create(
+                CreateCustomerCommand(name=f"P5渠道{suffix}", customer_type=CustomerType.CHANNEL.value),
+                context=request_context("channel_create"),
+            )
+            end_customer = await customer_service.create(
+                CreateCustomerCommand(
+                    name=f"P5终客{suffix}",
+                    customer_type=CustomerType.END_CUSTOMER.value,
+                    parent_customer_id=channel.id,
+                ),
+                context=request_context("end_customer_create"),
+            )
+            product = await product_service.create(
+                CreateProductCommand(code=f"p5-{suffix}", name=f"P5产品{suffix}"),
+                context=request_context("product_create"),
+            )
+            instance = await instance_service.create(
+                CreateInstanceCommand(
+                    customer_id=end_customer.id,
+                    product_id=product.id,
+                    name=f"P5产品实例{suffix}",
+                    environment="prod",
+                ),
+                context=request_context("scoped_instance_create"),
+            )
+            scoped_customers = await customer_service.list(
+                CustomerQuery(customer_type=CustomerType.END_CUSTOMER.value, parent_customer_id=channel.id)
+            )
+
+            with pytest.raises(ContractPayloadInvalidError):
+                await instance_service.create(
+                    CreateInstanceCommand(customer_id=channel.id, product_id=product.id, name=f"P5渠道实例{suffix}"),
+                    context=request_context("channel_instance_rejected"),
+                )
+
+            updated_owner = await customer_service.update(
+                channel.id,
+                UpdateCustomerCommand(customer_type=CustomerType.SALES.value, parent_customer_id=end_customer.id),
+                context=request_context("owner_role_update"),
+            )
+
+            instance_product_id = instance.product_id
+            scoped_customer_ids = {row.id for row in scoped_customers}
+            updated_owner_type = updated_owner.customer_type
+            updated_owner_parent = updated_owner.parent_customer_id
+            await session.rollback()
+
+            assert instance_product_id == product.id
+            assert end_customer.id in scoped_customer_ids
+            assert updated_owner_type == CustomerType.SALES.value
+            assert updated_owner_parent is None
         finally:
             await session.rollback()
 

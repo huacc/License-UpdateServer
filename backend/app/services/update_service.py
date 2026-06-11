@@ -164,7 +164,7 @@ class UpdateService:
         if command.license_status_digest not in {"valid", "expiring_soon"}:
             return UpdateCheckResult(update_available=False, reason=command.license_status_digest)
 
-        candidates = list(await self.version_repository.list_published(platform=command.platform, channel=command.channel))
+        candidates = list(await self.version_repository.list_published(platform=command.platform, channel=command.channel, product_id=license_row.product_id))
         decision = find_upgrade(
             current_version=command.current_version,
             candidates=candidates,
@@ -226,6 +226,8 @@ class UpdateService:
         if license_row is None or version_row is None:
             return False
         if version_row.state != "published" or not version_row.signed_manifest:
+            return False
+        if version_row.product_id != license_row.product_id:
             return False
         if _license_state(license_row) not in {LicenseState.VALID, LicenseState.EXPIRING_SOON}:
             return False
